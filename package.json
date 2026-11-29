@@ -4,8 +4,14 @@
   "private": true,
   "description": "Sprite-sheet-driven Game UI HTML preview & Playwright self-verification workflow",
   "scripts": {
+    "setup": "powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/game-ui-preview/scripts/setup_env.ps1 -Auto -NoPause",
     "slice": "python .agents/skills/game-ui-preview/scripts/slice_sprites.py",
     "scaffold": "python .agents/skills/game-ui-preview/scripts/scaffold_preview.py",
-    "verify": "node .agents/skills/game-ui-preview/scripts/verify_ui.mjs"
+    "verify": "node .agents/skills/game-ui-preview/scripts/verify_ui.mjs",
+    "import-ui": "python .agents/skills/game-ui-preview/scripts/import_craftland_ui.py",
+    "export-ui": "python .agents/skills/game-ui-preview/scripts/export_craftland_ui.py"
+  },
+  "dependencies": {
+    "playwright": "^1.50.0"
   }
 }

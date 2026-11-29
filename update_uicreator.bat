@@ -169,6 +169,18 @@ if not errorlevel 1 (
 exit /b 99
 
 :done
+if exist "%UICREATOR_DIR%\package.json" if not exist "%UICREATOR_DIR%\node_modules\playwright" (
+  for /f "delims=" %%M in ('where npm.cmd 2^>nul') do (
+    if not defined UPD_NPM_CMD set "UPD_NPM_CMD=%%~fM"
+  )
+  if not defined UPD_NPM_CMD if exist "C:\Program Files\nodejs\npm.cmd" set "UPD_NPM_CMD=C:\Program Files\nodejs\npm.cmd"
+  if defined UPD_NPM_CMD (
+    echo Installing Playwright into UICreator...
+    pushd "%UICREATOR_DIR%"
+    call "%UPD_NPM_CMD%" install --no-audit --no-fund
+    popd
+  )
+)
 echo.
 echo ============================================================================
 echo   UICreator is up to date with main!

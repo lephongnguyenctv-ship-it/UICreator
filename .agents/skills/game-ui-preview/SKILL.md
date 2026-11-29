@@ -50,7 +50,7 @@ Outputs created in `previews/_catalog/`:
 - `catalog-data.js` — `window.SPRITE_CATALOG` script for zero-CORS `file://` preview loading.
 - `contact_sheets/contact_sheet_*.png` — Checkerboard contact sheets showing each sprite scaled up with its `[slice_id]` and `WxH` dimensions.
 - **Importing from Craftland Studio / Unity projects**: Always check each copied texture's sidecar `.meta` file for `borderTop`, `borderRight`, `borderBottom`, and `borderLeft` (the texture's **9-Grid Pattern**). `.ui` widget JSON often leaves `slicedBorder` at `0,0,0,0` when inheriting texture-level `.meta` borders — record those exact `.meta` insets into `slice_9` in `manifest.json` / `catalog-data.js` instead of guessing or treating the sprite as plain stretch.
-- **Craftland Submodule Mode (Zero Duplicated PNGs)**: When `UICreator` is added as a git submodule at `Tools/UICreator` inside a Craftland Studio repository, pass `--craftland-assets` to index `Assets/Sprites` in-place without slicing or copying any PNGs:
+- **Craftland Submodule Mode (Zero Duplicated PNGs)**: When `UICreator` is added as a git submodule at `Tools/UICreator` inside a Craftland Studio repository, ensure the submodule and Playwright are initialized first (`git submodule update --init --recursive` then `Tools/UICreator/setup_uicreator.bat --auto --no-pause` and `Tools/UICreator/setup_uicreator.bat --check`), or pass `--craftland-assets` to index `Assets/Sprites` in-place without slicing or copying any PNGs:
   ```powershell
   python Tools/UICreator/.agents/skills/game-ui-preview/scripts/slice_sprites.py `
     --craftland-assets `
