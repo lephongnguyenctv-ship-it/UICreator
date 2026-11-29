@@ -2081,7 +2081,7 @@ body.clean-mode #game-canvas {
   background-image: none !important;
 }
 
-body:not(.mode-wireframe) .px-9slice.px-9slice--hd::before {
+body:not(.mode-wireframe) .px-9slice.px-9slice--hd:not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled))::before {
   content: "";
   position: absolute;
   left: 50%;
@@ -2102,6 +2102,7 @@ body:not(.mode-wireframe) .px-9slice.px-9slice--hd::before {
   border-image-slice: var(--slice-t, 12) var(--slice-r, 12) var(--slice-b, 12) var(--slice-l, 12) fill;
   border-image-repeat: stretch;
   image-rendering: auto;
+  filter: var(--px-tint-filter, none);
 }
 
 .px-tint-multiply.px-9slice.px-9slice--hd > .px-tint-overlay {
@@ -2320,6 +2321,10 @@ body:not(.mode-wireframe) .px-9slice.px-9slice--hd::before {
 
 img.px-tint-mask {
   object-position: -9999px -9999px;
+}
+
+img.px-tint-svg {
+  filter: var(--px-tint-filter, none);
 }
 
 .px-tint-multiply {
@@ -2581,7 +2586,12 @@ body:not(.mode-wireframe) [data-render-mode="wireframe"] {
 }
 
 #game-canvas.is-wireframe .px-tint-overlay,
-#game-canvas.is-wireframe .px-grad-overlay {
+#game-canvas.is-wireframe .px-grad-overlay,
+#game-canvas.is-wireframe .px-9slice--hd::before,
+#game-canvas.is-wireframe .px-img-simple:not(img)::before,
+#game-canvas.is-wireframe .px-img-tiled:not(img)::before,
+#game-canvas.is-wireframe .px-img-fit:not(img)::before,
+#game-canvas.is-wireframe .px-img-filled:not(img)::before {
   display: none !important;
 }
 
@@ -3290,46 +3300,54 @@ body:not(.mode-wireframe) .px-9slice.px-9slice--hd.px-9slice-no-center::before {
   border-image-slice: var(--slice-t, 12) var(--slice-r, 12) var(--slice-b, 12) var(--slice-l, 12) !important;
 }
 
-/* Image Fill Types: Simple / Tiled / Fit / Filled */
+/* Image Fill Types: Simple / Tiled / Fit / Filled (rendered on ::before so SVG tint & flip never affect child text) */
 .px-img-simple:not(img),
-.px-9slice.px-9slice--hd.px-img-simple:not(img) {
-  border-width: 0 !important;
-  border-image-source: none !important;
-  background-image: var(--skin-url) !important;
-  background-size: 100% 100% !important;
-  background-repeat: no-repeat !important;
-  background-position: center !important;
-}
-
+.px-img-tiled:not(img),
+.px-img-fit:not(img),
+.px-img-filled:not(img),
 .px-9slice.px-9slice--hd.px-img-simple:not(img),
 .px-9slice.px-9slice--hd.px-img-tiled:not(img),
 .px-9slice.px-9slice--hd.px-img-fit:not(img),
 .px-9slice.px-9slice--hd.px-img-filled:not(img) {
+  position: relative;
+  isolation: isolate;
+  border-width: 0 !important;
+  border-image-source: none !important;
+  background-image: none !important;
   image-rendering: auto;
 }
 
-.px-img-simple.px-9slice--hd::before {
-  display: none !important;
+body:not(.mode-wireframe) .px-img-simple:not(img)::before,
+body:not(.mode-wireframe) .px-img-tiled:not(img)::before,
+body:not(.mode-wireframe) .px-img-fit:not(img)::before,
+body:not(.mode-wireframe) .px-img-filled:not(img)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  image-rendering: auto;
+  background-image: var(--skin-url);
+  transform: scale(var(--px-flip-x, 1), var(--px-flip-y, 1));
+  filter: var(--px-tint-filter, none);
+}
+
+body:not(.mode-wireframe) .px-img-simple:not(img)::before {
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-position: center;
 }
 
 img.px-img-simple {
   object-fit: fill !important;
 }
 
-.px-img-tiled:not(img),
-.px-9slice.px-9slice--hd.px-img-tiled:not(img) {
-  border-width: 0 !important;
-  border-image-source: none !important;
-  background-image: var(--skin-url) !important;
-  background-repeat: repeat !important;
-  background-position: 0 0 !important;
+body:not(.mode-wireframe) .px-img-tiled:not(img)::before {
+  background-repeat: repeat;
+  background-position: 0 0;
   background-size:
     calc(var(--w, 32) * 1px * var(--pixel-scale, 1))
-    calc(var(--h, 32) * 1px * var(--pixel-scale, 1)) !important;
-}
-
-.px-img-tiled.px-9slice--hd::before {
-  display: none !important;
+    calc(var(--h, 32) * 1px * var(--pixel-scale, 1));
 }
 
 img.px-img-tiled {
@@ -3342,39 +3360,23 @@ img.px-img-tiled {
     calc(var(--h, 32) * 1px * var(--pixel-scale, 1)) !important;
 }
 
-.px-img-fit:not(img),
-.px-9slice.px-9slice--hd.px-img-fit:not(img) {
-  border-width: 0 !important;
-  border-image-source: none !important;
-  background-image: var(--skin-url) !important;
-  background-size: contain !important;
-  background-repeat: no-repeat !important;
-  background-position: center !important;
-}
-
-.px-img-fit.px-9slice--hd::before {
-  display: none !important;
+body:not(.mode-wireframe) .px-img-fit:not(img)::before {
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
 }
 
 img.px-img-fit {
   object-fit: contain !important;
 }
 
-.px-img-filled:not(img),
-.px-9slice.px-9slice--hd.px-img-filled:not(img) {
-  border-width: 0 !important;
-  border-image-source: none !important;
-  background-image: var(--skin-url) !important;
-  background-size: 100% 100% !important;
-  background-repeat: no-repeat !important;
-  background-position: center !important;
+body:not(.mode-wireframe) .px-img-filled:not(img)::before {
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-position: center;
   clip-path: var(--px-fill-clip, none);
   -webkit-mask-image: var(--px-fill-mask, none);
   mask-image: var(--px-fill-mask, none);
-}
-
-.px-img-filled.px-9slice--hd::before {
-  display: none !important;
 }
 
 img.px-img-filled {
@@ -3384,15 +3386,15 @@ img.px-img-filled {
 }
 
 /* Sprite Flip (H / V) without clobbering Transform CSS 'rotate' or flipping child text */
-.px-9slice--hd.px-flip-active::before {
+.px-9slice--hd.px-flip-active:not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled))::before {
   transform: translate(-50%, -50%) scale(var(--px-flip-x, 1), var(--px-flip-y, 1));
 }
 
-.px-flip-active:not(.px-9slice--hd) {
+.px-flip-active:not(.px-9slice--hd):not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled)) {
   scale: var(--px-flip-x, 1) var(--px-flip-y, 1);
 }
 
-.px-flip-active:not(.px-9slice--hd):not(img) > :not(.px-tint-overlay):not(.px-grad-overlay) {
+.px-flip-active:not(.px-9slice--hd):not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled)):not(img) > :not(.px-tint-overlay):not(.px-grad-overlay) {
   scale: var(--px-flip-x, 1) var(--px-flip-y, 1);
 }
 
@@ -3421,7 +3423,9 @@ img.px-img-filled {
 .px-has-grad.px-sprite-box > .px-grad-overlay,
 .px-has-grad.px-btn-square > .px-grad-overlay,
 .px-has-grad.px-img-simple > .px-grad-overlay,
-.px-has-grad.px-img-fit > .px-grad-overlay {
+.px-has-grad.px-img-tiled > .px-grad-overlay,
+.px-has-grad.px-img-fit > .px-grad-overlay,
+.px-has-grad.px-img-filled > .px-grad-overlay {
   -webkit-mask-image: var(--skin-url);
   mask-image: var(--skin-url);
   -webkit-mask-size: 100% 100%;

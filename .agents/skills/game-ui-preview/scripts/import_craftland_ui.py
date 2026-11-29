@@ -127,9 +127,19 @@ def _fmt_num(val: Any, digits: int = 2) -> str:
 
 
 def _normalize_hex(raw: Any, fallback: str = "#FFFFFF") -> str:
+    if isinstance(raw, dict):
+        try:
+            r = max(0, min(255, int(round(float(raw.get("r", 255) or 0)))))
+            g = max(0, min(255, int(round(float(raw.get("g", 255) or 0)))))
+            b = max(0, min(255, int(round(float(raw.get("b", 255) or 0)))))
+            return f"#{r:02X}{g:02X}{b:02X}"
+        except (TypeError, ValueError):
+            return fallback
     s = str(raw or "").strip()
     if re.fullmatch(r"#[0-9a-fA-F]{6}", s):
         return s.upper()
+    if re.fullmatch(r"#[0-9a-fA-F]{8}", s):
+        return s[:7].upper()
     if re.fullmatch(r"#[0-9a-fA-F]{3}", s):
         return f"#{s[1]*2}{s[2]*2}{s[3]*2}".upper()
     return fallback
@@ -1052,7 +1062,14 @@ def compile_ui_tree_to_html(
         if not is_active:
             attrs["data-craftland-active"] = "false"
 
-        alpha = float(pd.get("alpha", 100) if pd.get("alpha") is not None else 100)
+        raw_alpha = pd.get("alpha")
+        if raw_alpha is None:
+            for comp_key in ("image", "button", "text"):
+                comp_obj = pd.get(comp_key)
+                if isinstance(comp_obj, dict) and comp_obj.get("alpha") is not None:
+                    raw_alpha = comp_obj.get("alpha")
+                    break
+        alpha = float(100 if raw_alpha is None else raw_alpha)
         if alpha < 99.9:
             styles["opacity"] = _fmt_num(max(0.0, min(100.0, alpha)) / 100.0, 3)
 

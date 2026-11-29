@@ -260,10 +260,14 @@ async function auditCurrentState(page, stateName, auditOpts = {}) {
       let cur = el;
       while (cur && cur !== document.documentElement) {
         const cs = getComputedStyle(cur);
+        const pcs = getComputedStyle(cur, '::before');
         // If element relies on a sprite background/border-image, skip static CSS contrast estimation
         if (
           (cs.backgroundImage && cs.backgroundImage !== 'none') ||
-          (cs.borderImageSource && cs.borderImageSource !== 'none')
+          (cs.borderImageSource && cs.borderImageSource !== 'none') ||
+          (pcs &&
+            ((pcs.backgroundImage && pcs.backgroundImage !== 'none') ||
+              (pcs.borderImageSource && pcs.borderImageSource !== 'none')))
         ) {
           return null;
         }
@@ -293,7 +297,13 @@ async function auditCurrentState(page, stateName, auditOpts = {}) {
 
       // 2. Collect CSS background-image and border-image-source URLs (final mode)
       if (!isWireframe) {
-        for (const prop of [style.backgroundImage, style.borderImageSource]) {
+        const beforeStyle = getComputedStyle(el, '::before');
+        for (const prop of [
+          style.backgroundImage,
+          style.borderImageSource,
+          beforeStyle ? beforeStyle.backgroundImage : '',
+          beforeStyle ? beforeStyle.borderImageSource : '',
+        ]) {
           for (const u of extractCssUrls(prop)) {
             if (!cssUrlsToVerify.has(u)) {
               cssUrlsToVerify.set(u, sel);

@@ -476,6 +476,49 @@ class ImportCraftlandUiTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_normalize_hex_and_component_alpha_fallback(self) -> None:
+        self.assertEqual(imp._normalize_hex("#5a3a22ff"), "#5A3A22")
+        self.assertEqual(imp._normalize_hex("#abc"), "#AABBCC")
+        self.assertEqual(imp._normalize_hex({"r": 90, "g": 58, "b": 34}), "#5A3A22")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            resolver = imp.CraftlandTextureResolver(
+                catalog_dir=root / "cat",
+                workspace_root=root / "ws",
+            )
+            ui_doc = {
+                "_tag": {"type": "UIRootEntity"},
+                "_entityId": "root0",
+                "_entityName": "AlphaTest",
+                "propsData": {"transform": {"sizeDelta": {"x": 1500, "y": 750}}},
+                "children": [
+                    {
+                        "_tag": {"type": "UIImageEntity"},
+                        "_entityId": "img1",
+                        "_entityName": "CompAlphaImg",
+                        "propsData": {
+                            "transform": {"sizeDelta": {"x": 100, "y": 50}},
+                            "image": {
+                                "alpha": 50,
+                                "color": "#5a3a22ff",
+                            },
+                        },
+                        "children": [],
+                    }
+                ],
+            }
+            html_doc, _, _, _ = imp.compile_ui_tree_to_html(
+                ui_doc,
+                resolver,
+                title="Alpha Test",
+                slug="alpha-test",
+                source_label="AlphaTest.ui",
+                catalog_rel="../_catalog/",
+            )
+            self.assertIn("opacity: 0.5", html_doc)
+            self.assertIn('data-tint="#5A3A22"', html_doc)
+
 
 if __name__ == "__main__":
     unittest.main()

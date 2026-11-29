@@ -409,9 +409,11 @@ async function main() {
               return false;
             }
             const ccs = getComputedStyle(child);
+            const cpcs = getComputedStyle(child, '::before');
             const bg = rgbToHexAndAlpha(ccs.backgroundColor);
             if (bg.alpha > 0.05) return false;
             if (ccs.backgroundImage && ccs.backgroundImage !== 'none') return false;
+            if (cpcs && cpcs.backgroundImage && cpcs.backgroundImage !== 'none') return false;
             return true;
           });
           if (!allInlineText) return false;
@@ -447,12 +449,16 @@ async function main() {
             };
           }
 
-          // Check <img src> or CSS background-image / border-image-source
+          // Check <img src> or CSS background-image / border-image-source (including ::before sprite layer)
           let rawUrl = null;
           if (el.tagName === 'IMG' && el.getAttribute('src')) {
             rawUrl = el.getAttribute('src');
           } else {
-            rawUrl = extractCssUrl(cs.borderImageSource) || extractCssUrl(cs.backgroundImage);
+            const pcs = getComputedStyle(el, '::before');
+            rawUrl =
+              extractCssUrl(cs.borderImageSource) ||
+              extractCssUrl(cs.backgroundImage) ||
+              (pcs ? extractCssUrl(pcs.borderImageSource) || extractCssUrl(pcs.backgroundImage) : null);
           }
 
           if (rawUrl) {

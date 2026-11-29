@@ -3407,9 +3407,98 @@
     return rec && Array.isArray(rec.slice_9) && rec.slice_9.length === 4 ? rec.slice_9 : null;
   }
 
+  function parseTintHexRgb(rawHex) {
+    const clean = String(rawHex || '').trim().replace(/^#/, '');
+    let hex6 = '';
+    if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+      hex6 = clean
+        .split('')
+        .map(ch => ch + ch)
+        .join('')
+        .toLowerCase();
+    } else if (/^[0-9a-fA-F]{6}$/.test(clean) || /^[0-9a-fA-F]{8}$/.test(clean)) {
+      hex6 = clean.slice(0, 6).toLowerCase();
+    } else {
+      return null;
+    }
+    const r = parseInt(hex6.slice(0, 2), 16) / 255;
+    const g = parseInt(hex6.slice(2, 4), 16) / 255;
+    const b = parseInt(hex6.slice(4, 6), 16) / 255;
+    return { hex6, r, g, b };
+  }
+
+  function ensureSvgTintFilter(hexColor, mode) {
+    const parsed = parseTintHexRgb(hexColor);
+    if (!parsed) return null;
+    const effMode = mode === 'mask' ? 'mask' : 'multiply';
+    if (effMode === 'multiply' && parsed.hex6 === 'ffffff') return null;
+
+    const svgNS = 'http://www.w3.org/2000/svg';
+    let svg = document.getElementById('__px_tint_svg_defs__');
+    if (!svg) {
+      svg = document.createElementNS(svgNS, 'svg');
+      svg.setAttribute('id', '__px_tint_svg_defs__');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none;';
+      const defs = document.createElementNS(svgNS, 'defs');
+      svg.appendChild(defs);
+      const host = document.body || document.documentElement;
+      if (host) host.appendChild(svg);
+    }
+    const defs = svg.querySelector('defs') || svg.appendChild(document.createElementNS(svgNS, 'defs'));
+    const filterId = effMode === 'mask' ? `px-tint-msk-${parsed.hex6}` : `px-tint-mul-${parsed.hex6}`;
+    if (!document.getElementById(filterId)) {
+      const flt = document.createElementNS(svgNS, 'filter');
+      flt.setAttribute('id', filterId);
+      flt.setAttribute('color-interpolation-filters', 'sRGB');
+      flt.setAttribute('x', '-5%');
+      flt.setAttribute('y', '-5%');
+      flt.setAttribute('width', '110%');
+      flt.setAttribute('height', '110%');
+      if (effMode === 'mask') {
+        const flood = document.createElementNS(svgNS, 'feFlood');
+        flood.setAttribute('flood-color', `#${parsed.hex6}`);
+        flood.setAttribute('result', 'c');
+        const comp = document.createElementNS(svgNS, 'feComposite');
+        comp.setAttribute('in', 'c');
+        comp.setAttribute('in2', 'SourceAlpha');
+        comp.setAttribute('operator', 'in');
+        flt.appendChild(flood);
+        flt.appendChild(comp);
+      } else {
+        const mat = document.createElementNS(svgNS, 'feColorMatrix');
+        mat.setAttribute('type', 'matrix');
+        const rStr = parsed.r.toFixed(6);
+        const gStr = parsed.g.toFixed(6);
+        const bStr = parsed.b.toFixed(6);
+        mat.setAttribute('values', `${rStr} 0 0 0 0 0 ${gStr} 0 0 0 0 0 ${bStr} 0 0 0 0 0 1 0`);
+        flt.appendChild(mat);
+      }
+      defs.appendChild(flt);
+    }
+    return `url("#${filterId}")`;
+  }
+
+  function usesSvgSpriteTint(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.tagName === 'IMG') return true;
+    const cl = el.classList;
+    if (!cl) return false;
+    return (
+      cl.contains('px-9slice--hd') ||
+      cl.contains('px-img-simple') ||
+      cl.contains('px-img-tiled') ||
+      cl.contains('px-img-fit') ||
+      cl.contains('px-img-filled') ||
+      cl.contains('px-cl-image') ||
+      cl.contains('px-cl-button')
+    );
+  }
+
   function resolveEffectiveTintMode(el, sliceId, rec) {
     const rawMode = String((el && el.getAttribute('data-tint-mode')) || 'auto').trim().toLowerCase();
     if (rawMode === 'mask' || rawMode === 'multiply') return rawMode;
+    if (el && el.tagName !== 'IMG' && usesSvgSpriteTint(el)) return 'multiply';
     const isWhite = Boolean(rec && rec.is_white_mask_candidate);
     if (isWhite) return 'mask';
     if (el && el.tagName === 'IMG') return 'mask';
@@ -3422,9 +3511,10 @@
     const existingOverlay = Array.from(el.children).find(c => c.classList && c.classList.contains('px-tint-overlay'));
 
     if (!tintHex) {
-      el.classList.remove('px-tint-mask', 'px-tint-multiply');
+      el.classList.remove('px-tint-mask', 'px-tint-multiply', 'px-tint-svg');
       el.style.removeProperty('--px-tint-color');
       el.style.removeProperty('--px-tint-mask-url');
+      el.style.removeProperty('--px-tint-filter');
       if (existingOverlay) existingOverlay.remove();
       return;
     }
@@ -3434,6 +3524,24 @@
     const url = resolved ? resolved.url : el.tagName === 'IMG' ? el.getAttribute('src') : '';
     const mode = resolveEffectiveTintMode(el, sliceId, rec);
 
+    if (usesSvgSpriteTint(el)) {
+      if (existingOverlay) existingOverlay.remove();
+      el.classList.remove('px-tint-mask', 'px-tint-multiply');
+      el.style.removeProperty('--px-tint-mask-url');
+      const filterVal = ensureSvgTintFilter(tintHex, mode);
+      el.style.setProperty('--px-tint-color', tintHex);
+      if (filterVal) {
+        el.style.setProperty('--px-tint-filter', filterVal);
+        el.classList.add('px-tint-svg');
+      } else {
+        el.style.removeProperty('--px-tint-filter');
+        el.classList.remove('px-tint-svg');
+      }
+      return;
+    }
+
+    el.classList.remove('px-tint-svg');
+    el.style.removeProperty('--px-tint-filter');
     el.style.setProperty('--px-tint-color', tintHex);
 
     if (mode === 'mask') {
