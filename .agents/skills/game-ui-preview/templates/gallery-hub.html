@@ -921,11 +921,11 @@
 
         <div class="hub-import-row">
           <span class="hub-label">Source</span>
-          <button type="button" class="hub-btn hub-btn--sm is-active" data-import-source="mcp">Craftland MCP</button>
-          <button type="button" class="hub-btn hub-btn--sm" data-import-source="local">Local .ui File / Folder</button>
+          <button type="button" class="hub-btn hub-btn--sm is-active" data-import-source="local">Local Folder (Fast)</button>
+          <button type="button" class="hub-btn hub-btn--sm" data-import-source="mcp">Craftland MCP</button>
         </div>
 
-        <div id="hub-import-mcp-fields" class="hub-import-field">
+        <div id="hub-import-mcp-fields" class="hub-import-field" style="display:none;">
           <label class="hub-label" for="hub-import-mcp-url">Craftland Studio MCP URL</label>
           <div class="hub-import-row">
             <input id="hub-import-mcp-url" class="hub-input" type="text" placeholder="http://127.0.0.1:xxxx/.../mcp">
@@ -937,7 +937,7 @@
           </label>
         </div>
 
-        <div id="hub-import-local-fields" class="hub-import-field" style="display:none;">
+        <div id="hub-import-local-fields" class="hub-import-field">
           <label class="hub-label" for="hub-import-local-path">Local .ui File or Folder Path</label>
           <div class="hub-import-row">
             <input id="hub-import-local-path" class="hub-input" type="text" placeholder="Assets/HUDs or C:/path/to/Project/Assets/HUDs/Currency.ui">
@@ -954,7 +954,7 @@
         </div>
 
         <div id="hub-import-list" class="hub-import-list">
-          <div class="hub-import-item-meta" style="padding:12px; text-align:center;">Click &ldquo;Load UI List&rdquo; or &ldquo;Scan Path&rdquo; to list Craftland .ui files.</div>
+          <div class="hub-import-item-meta" style="padding:12px; text-align:center;">Enter a local folder path and click &ldquo;Scan Path&rdquo; (fast, no MCP needed), or switch to Craftland MCP.</div>
         </div>
 
         <div class="hub-import-row" style="justify-content:space-between;">
@@ -988,8 +988,9 @@
         catalogCategory: 'all',
         spriteSearch: '',
         serverOnline: false,
-        importSource: 'mcp',
+        importSource: 'local',
         importItems: [],
+        importItemsBySource: { local: [], mcp: [] },
         importSelected: new Set(),
         importFilter: '',
         previewsCatalog: window.UI_PREVIEWS_CATALOG || { previews: [] },
@@ -1381,7 +1382,7 @@
       }
 
       function setImportSource(src) {
-        state.importSource = src === 'local' ? 'local' : 'mcp';
+        state.importSource = src === 'mcp' ? 'mcp' : 'local';
         document.querySelectorAll('[data-import-source]').forEach(b => {
           b.classList.toggle('is-active', b.getAttribute('data-import-source') === state.importSource);
         });
@@ -1389,6 +1390,9 @@
         const locBox = document.getElementById('hub-import-local-fields');
         if (mcpBox) mcpBox.style.display = state.importSource === 'mcp' ? 'flex' : 'none';
         if (locBox) locBox.style.display = state.importSource === 'local' ? 'flex' : 'none';
+        state.importItems = state.importItemsBySource[state.importSource] || [];
+        state.importSelected.clear();
+        renderImportList();
       }
 
       function renderImportList() {
@@ -1398,23 +1402,28 @@
         const q = state.importFilter.trim().toLowerCase();
         const filtered = state.importItems.filter(it => {
           if (!q) return true;
-          return `${it.name || ''} ${it.path || ''} ${it.suggestedSlug || ''}`.toLowerCase().includes(q);
+          return `${it.name || ''} ${it.displayPath || ''} ${it.path || ''} ${it.suggestedSlug || ''}`.toLowerCase().includes(q);
         });
         if (!filtered.length) {
           listEl.innerHTML = `<div class="hub-import-item-meta" style="padding:12px; text-align:center;">${
-            state.importItems.length ? 'No matching .ui files.' : 'Click "Load UI List" or "Scan Path" to list Craftland .ui files.'
+            state.importItems.length
+              ? 'No matching .ui files.'
+              : state.importSource === 'local'
+                ? 'Enter a local folder path and click "Scan Path" (fast, no MCP needed).'
+                : 'Click "Load UI List" to list Craftland .ui files via MCP.'
           }</div>`;
         } else {
           listEl.innerHTML = filtered
             .map(it => {
               const val = it.path || it.id;
+              const label = it.displayPath || val;
               const checked = state.importSelected.has(val) ? 'checked' : '';
               const meta = it.entityCount != null ? `${it.entityCount} entities · ${it.suggestedSlug}` : it.suggestedSlug;
               return `
                 <label class="hub-import-item">
                   <span class="hub-import-item-main">
                     <input type="checkbox" class="hub-import-cb" data-import-val="${esc(val)}" ${checked}>
-                    <span class="hub-import-item-path" title="${esc(val)}">${esc(val)}</span>
+                    <span class="hub-import-item-path" title="${esc(val)}">${esc(label)}</span>
                   </span>
                   <span class="hub-import-item-meta">${esc(meta || '')}</span>
                 </label>
@@ -1429,6 +1438,9 @@
         }
       }
 
+      const IMPORT_LS_LOCAL_PATH = 'uicreator.import.localPath';
+      const IMPORT_LS_SOURCE_ROOT = 'uicreator.import.sourceRoot';
+
       async function openImportModal() {
         const modal = document.getElementById('hub-import-modal');
         if (!modal) return;
@@ -1438,6 +1450,23 @@
         setImportStatus('');
         const resEl = document.getElementById('hub-import-results');
         if (resEl) resEl.innerHTML = '';
+
+        const localInput = document.getElementById('hub-import-local-path');
+        const sourceRootInput = document.getElementById('hub-import-source-root');
+        let savedLocalPath = '';
+        let savedSourceRoot = '';
+        try {
+          savedLocalPath = (localStorage.getItem(IMPORT_LS_LOCAL_PATH) || '').trim();
+          savedSourceRoot = (localStorage.getItem(IMPORT_LS_SOURCE_ROOT) || '').trim();
+        } catch {
+          // Ignore storage errors
+        }
+        if (localInput && !localInput.value && savedLocalPath) {
+          localInput.value = savedLocalPath;
+        }
+        if (sourceRootInput && !sourceRootInput.value && savedSourceRoot) {
+          sourceRootInput.value = savedSourceRoot;
+        }
 
         if (!state.serverOnline) {
           renderImportList();
@@ -1452,10 +1481,29 @@
             if (urlInput && !urlInput.value && data.mcpUrl) {
               urlInput.value = data.mcpUrl;
             }
-            if (Array.isArray(data.localUiFiles) && data.localUiFiles.length && state.importItems.length === 0 && !data.mcpDetected) {
-              setImportSource('local');
-              state.importItems = data.localUiFiles.map(x => ({ ...x, id: x.path }));
-              renderImportList();
+            const defaultLoc = data.defaultLocalPath || 'Assets';
+            const hasCustomSavedPath = Boolean(savedLocalPath && savedLocalPath !== defaultLoc);
+            if (state.importItemsBySource.local.length === 0) {
+              if (hasCustomSavedPath) {
+                setImportSource('local');
+                await loadImportList('local');
+                return;
+              }
+              if (Array.isArray(data.localUiFiles) && data.localUiFiles.length) {
+                const localItems = data.localUiFiles.map(x => ({ ...x, id: x.id || x.path }));
+                state.importItemsBySource.local = localItems;
+                if (localInput && !localInput.value) {
+                  localInput.value = defaultLoc;
+                }
+                if (state.importSource === 'local' || state.importItems.length === 0) {
+                  setImportSource('local');
+                  setImportStatus(`Found ${localItems.length} local .ui file(s) — instant folder scan, no MCP required.`, 'ok');
+                }
+              } else if (savedLocalPath) {
+                setImportSource('local');
+                await loadImportList('local');
+                return;
+              }
             }
           }
         } catch {
@@ -1469,27 +1517,41 @@
         if (modal) modal.classList.remove('is-open');
       }
 
-      async function loadImportList(sourceOverride) {
+      async function loadImportList(sourceOverride, opts = {}) {
         if (!state.serverOnline) return;
         const src = sourceOverride || state.importSource;
         const mcpUrl = (document.getElementById('hub-import-mcp-url')?.value || '').trim();
         const localPath = (document.getElementById('hub-import-local-path')?.value || '').trim();
+        const sourceRoot = (document.getElementById('hub-import-source-root')?.value || '').trim();
+        const forceRefresh = Boolean(opts && opts.forceRefresh);
         setImportStatus(`Loading .ui list from ${src === 'local' ? 'local path' : 'Craftland MCP'}...`);
         try {
           const resp = await fetch('/api/list-craftland-uis', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ source: src, mcpUrl, localPath }),
+            body: JSON.stringify({ source: src, mcpUrl, localPath, forceRefresh }),
           });
           const data = await resp.json();
           if (!data.ok) {
             setImportStatus(data.error || 'Failed to load .ui list.', 'error');
             return;
           }
-          state.importItems = Array.isArray(data.items) ? data.items : [];
+          const items = Array.isArray(data.items) ? data.items : [];
+          state.importItemsBySource[src] = items;
+          state.importItems = items;
           state.importSelected.clear();
+          if (src === 'local') {
+            try {
+              if (localPath) localStorage.setItem(IMPORT_LS_LOCAL_PATH, localPath);
+              if (sourceRoot) localStorage.setItem(IMPORT_LS_SOURCE_ROOT, sourceRoot);
+              else localStorage.removeItem(IMPORT_LS_SOURCE_ROOT);
+            } catch {
+              // Ignore storage errors
+            }
+          }
           renderImportList();
-          setImportStatus(`Found ${state.importItems.length} .ui file(s). Select one or more to import.`, 'ok');
+          const cacheNote = src === 'mcp' && data.cached ? ' (cached)' : '';
+          setImportStatus(`Found ${state.importItems.length} .ui file(s)${cacheNote}. Select one or more to import.`, 'ok');
         } catch (err) {
           setImportStatus(`Request failed: ${err}`, 'error');
         }
@@ -1658,7 +1720,7 @@
           }
 
           if (evt.target.id === 'hub-import-load-btn') {
-            loadImportList('mcp');
+            loadImportList('mcp', { forceRefresh: state.importItemsBySource.mcp.length > 0 });
             return;
           }
 
@@ -1670,7 +1732,7 @@
           if (evt.target.id === 'hub-import-select-all') {
             const q = state.importFilter.trim().toLowerCase();
             state.importItems.forEach(it => {
-              const hay = `${it.name || ''} ${it.path || ''} ${it.suggestedSlug || ''}`.toLowerCase();
+              const hay = `${it.name || ''} ${it.displayPath || ''} ${it.path || ''} ${it.suggestedSlug || ''}`.toLowerCase();
               if (!q || hay.includes(q)) state.importSelected.add(it.path || it.id);
             });
             renderImportList();
@@ -1714,6 +1776,20 @@
         document.getElementById('hub-import-filter')?.addEventListener('input', evt => {
           state.importFilter = evt.target.value || '';
           renderImportList();
+        });
+
+        document.getElementById('hub-import-local-path')?.addEventListener('keydown', evt => {
+          if (evt.key === 'Enter') {
+            evt.preventDefault();
+            loadImportList('local');
+          }
+        });
+
+        document.getElementById('hub-import-mcp-url')?.addEventListener('keydown', evt => {
+          if (evt.key === 'Enter') {
+            evt.preventDefault();
+            loadImportList('mcp', { forceRefresh: true });
+          }
         });
 
         document.getElementById('hub-search-input')?.addEventListener('input', evt => {

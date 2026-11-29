@@ -1375,19 +1375,92 @@ def compile_ui_tree_to_html(
     return html_doc, canvas_w, canvas_h, stats
 
 
+_IGNORED_SCAN_DIRS = frozenset(
+    {
+        ".git",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "library",
+        "temp",
+        "logs",
+        "obj",
+        "build",
+    }
+)
+
+
 def discover_local_ui_files(target: Path) -> list[Path]:
-    """Return sorted .ui file(s) from a single .ui path or directory."""
+    """Return sorted .ui file(s) from a single .ui path or directory (pruning heavy non-asset dirs)."""
     resolved = target.resolve()
     if resolved.is_file():
         if resolved.suffix.lower() != ".ui":
             raise ValueError(f"Expected a .ui file, got: {resolved}")
         return [resolved]
     if resolved.is_dir():
-        files = sorted((p for p in resolved.rglob("*.ui") if p.is_file()), key=lambda p: p.as_posix().lower())
+        scan_root = resolved
+        if (resolved / "Assets").is_dir() and (
+            (resolved / "main.gproj").is_file() or (resolved / "ProjectSettings").is_dir()
+        ):
+            scan_root = resolved / "Assets"
+
+        files: list[Path] = []
+        for root_dir, dirnames, filenames in os.walk(scan_root):
+            dirnames[:] = [
+                d for d in dirnames if d.lower() not in _IGNORED_SCAN_DIRS
+            ]
+            for fname in filenames:
+                if fname.lower().endswith(".ui"):
+                    files.append((Path(root_dir) / fname).resolve())
+        files.sort(key=lambda p: p.as_posix().lower())
         if not files:
             raise FileNotFoundError(f"No .ui files found under {resolved}")
         return files
     raise FileNotFoundError(f"Path not found: {resolved}")
+
+
+def build_local_ui_items(
+    ui_files: list[Path],
+    workspace_root: Path,
+    base_root: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Build UI picker item dicts with resolvable paths and clean display paths."""
+    resolved_ws = workspace_root.resolve()
+    resolved_base = base_root.resolve() if base_root is not None else None
+    items: list[dict[str, Any]] = []
+    for p in ui_files:
+        rp = p.resolve()
+        try:
+            value_path = rp.relative_to(resolved_ws).as_posix()
+            in_workspace = True
+        except ValueError:
+            value_path = rp.as_posix()
+            in_workspace = False
+
+        if in_workspace:
+            display_path = value_path
+        else:
+            proj_root = detect_craftland_project_root(rp) or resolved_base
+            if proj_root is not None:
+                try:
+                    display_path = rp.relative_to(proj_root.resolve()).as_posix()
+                except ValueError:
+                    display_path = rp.as_posix()
+            else:
+                display_path = rp.as_posix()
+
+        items.append(
+            {
+                "id": value_path,
+                "name": rp.name,
+                "path": value_path,
+                "displayPath": display_path,
+                "entityCount": None,
+                "suggestedSlug": slugify_ui_name(rp.name),
+            }
+        )
+    return items
 
 
 def list_mcp_ui_assets(mcp_url: str, client: CraftlandMcpClient | None = None) -> list[dict[str, Any]]:
@@ -1515,6 +1588,7 @@ def run_import_pipeline(
     local_ui_paths: list[Path] | None = None,
     mcp_url: str | None = None,
     mcp_assets: list[str] | None = None,
+    preloaded_mcp_items: list[dict[str, Any]] | None = None,
     import_all_mcp: bool = False,
     out_root: Path | None = None,
     catalog_dir: Path | None = None,
@@ -1563,10 +1637,20 @@ def run_import_pipeline(
         p = ui_path.resolve()
         raw_text = p.read_text(encoding="utf-8")
         proj = source_project_root or detect_craftland_project_root(p)
-        jobs.append(("local", p.name, None, raw_text, proj))
+        label = p.name
+        if proj is not None:
+            try:
+                label = p.relative_to(proj.resolve()).as_posix()
+            except ValueError:
+                label = p.name
+        jobs.append(("local", label, None, raw_text, proj))
 
     if client is not None and (mcp_assets or import_all_mcp):
-        catalog_items = list_mcp_ui_assets(resolved_mcp_url or "", client=client)
+        catalog_items = (
+            list(preloaded_mcp_items)
+            if preloaded_mcp_items is not None
+            else list_mcp_ui_assets(resolved_mcp_url or "", client=client)
+        )
         by_key: dict[str, dict[str, Any]] = {}
         for item in catalog_items:
             by_key[item["id"].lower()] = item

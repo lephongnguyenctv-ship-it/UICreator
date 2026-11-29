@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 
 from PIL import Image
@@ -15,6 +17,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+import export_craftland_ui as exp
 import import_craftland_ui as imp
 
 
@@ -271,6 +274,207 @@ class ImportCraftlandUiTests(unittest.TestCase):
             self.assertIn('&quot;scrollView.direction&quot;:1', html_doc)
             self.assertIn('data-craftland-type="UILayoutEntityV2"', html_doc)
             self.assertIn('grid-template-columns: repeat(3, 90px)', html_doc)
+
+    def test_discover_local_ui_files_scans_assets_and_prunes_heavy_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "GameProj"
+            (proj / "Assets" / "HUDs" / "Nested").mkdir(parents=True)
+            (proj / "Library" / "Cache").mkdir(parents=True)
+            (proj / "node_modules" / "pkg").mkdir(parents=True)
+            (proj / "Temp").mkdir(parents=True)
+            (proj / "main.gproj").write_text("{}", encoding="utf-8")
+
+            ui_a = proj / "Assets" / "HUDs" / "Backpack.ui"
+            ui_b = proj / "Assets" / "HUDs" / "Nested" / "BossInfo.ui"
+            ui_a.write_text("{}", encoding="utf-8")
+            ui_b.write_text("{}", encoding="utf-8")
+            (proj / "Library" / "Cache" / "Ignored.ui").write_text("{}", encoding="utf-8")
+            (proj / "node_modules" / "pkg" / "Ignored2.ui").write_text("{}", encoding="utf-8")
+            (proj / "Temp" / "Ignored3.ui").write_text("{}", encoding="utf-8")
+            (proj / "Assets" / "node_modules").mkdir(parents=True)
+            (proj / "Assets" / "node_modules" / "Ignored4.ui").write_text("{}", encoding="utf-8")
+
+            found = imp.discover_local_ui_files(proj)
+            self.assertEqual(found, sorted([ui_a.resolve(), ui_b.resolve()], key=lambda p: p.as_posix().lower()))
+
+    def test_build_local_ui_items_in_workspace_and_external(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = root / "Workspace"
+            (ws / "Assets" / "HUDs").mkdir(parents=True)
+            ws_ui = ws / "Assets" / "HUDs" / "LocalHud.ui"
+            ws_ui.write_text("{}", encoding="utf-8")
+
+            ext = root / "ExternalGame"
+            (ext / "Assets" / "HUDs").mkdir(parents=True)
+            (ext / "main.gproj").write_text("{}", encoding="utf-8")
+            ext_ui = ext / "Assets" / "HUDs" / "BossInfo.ui"
+            ext_ui.write_text("{}", encoding="utf-8")
+
+            ws_items = imp.build_local_ui_items([ws_ui], workspace_root=ws)
+            self.assertEqual(len(ws_items), 1)
+            self.assertEqual(ws_items[0]["path"], "Assets/HUDs/LocalHud.ui")
+            self.assertEqual(ws_items[0]["displayPath"], "Assets/HUDs/LocalHud.ui")
+            self.assertEqual(ws_items[0]["suggestedSlug"], "local-hud")
+
+            ext_items = imp.build_local_ui_items([ext_ui], workspace_root=ws)
+            self.assertEqual(len(ext_items), 1)
+            self.assertEqual(ext_items[0]["path"], ext_ui.resolve().as_posix())
+            self.assertEqual(ext_items[0]["displayPath"], "Assets/HUDs/BossInfo.ui")
+            self.assertEqual(ext_items[0]["suggestedSlug"], "boss-info")
+
+    def test_mcp_client_normalize_keepalive_and_reconnect(self) -> None:
+        self.assertEqual(
+            exp._normalize_mcp_url("http://localhost:9001/mcp?x=1"),
+            "http://127.0.0.1:9001/mcp?x=1",
+        )
+        self.assertEqual(
+            exp._normalize_mcp_url("http://127.0.0.1:9001/mcp"),
+            "http://127.0.0.1:9001/mcp",
+        )
+
+        seen_ports: list[int] = []
+        drop_next_tools_call = {"value": False}
+
+        class MockMcpHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                seen_ports.append(self.client_address[1])
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                body = self.rfile.read(length) if length > 0 else b"{}"
+                msg = json.loads(body.decode("utf-8"))
+                method = msg.get("method")
+                if method == "notifications/initialized":
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if method == "tools/call" and drop_next_tools_call["value"]:
+                    drop_next_tools_call["value"] = False
+                    self.close_connection = True
+                    self.connection.close()
+                    return
+                resp_payload = {"jsonrpc": "2.0", "id": msg.get("id"), "result": {"ok": True, "method": method}}
+                if method == "tools/call":
+                    resp_payload["result"] = {"structuredContent": {"echo": msg["params"]["arguments"]}}
+                encoded = json.dumps(resp_payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Mcp-Session-Id", "test-session")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockMcpHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            client = exp.CraftlandMcpClient(f"http://localhost:{port}/mcp")
+            self.assertEqual(client.url, f"http://127.0.0.1:{port}/mcp")
+            client.initialize()
+            res1 = client.call_tool("ping", {"n": 1})
+            self.assertEqual(res1, {"echo": {"n": 1}})
+            # Keep-alive: initialize + notifications/initialized + ping all share 1 TCP source port
+            self.assertEqual(len(set(seen_ports)), 1)
+
+            # Simulate server closing idle keep-alive socket before next call; client should reconnect once
+            drop_next_tools_call["value"] = True
+            res2 = client.call_tool("ping", {"n": 2})
+            self.assertEqual(res2, {"echo": {"n": 2}})
+            self.assertEqual(len(set(seen_ports)), 2)
+            client.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_run_import_pipeline_skips_asset_list_with_preloaded_items(self) -> None:
+        calls: list[str] = []
+        sample_ui = json.dumps(
+            {
+                "_tag": {"type": "UIRootEntity"},
+                "_entityId": "root1",
+                "_entityName": "TestPanel",
+                "propsData": {"transform": {"sizeDelta": {"x": 1500, "y": 750}}},
+                "children": [],
+            }
+        )
+
+        class MockImportMcpHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                msg = json.loads((self.rfile.read(length) if length > 0 else b"{}").decode("utf-8"))
+                method = msg.get("method")
+                if method == "notifications/initialized":
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if method == "initialize":
+                    payload = {"jsonrpc": "2.0", "id": msg.get("id"), "result": {"protocolVersion": "2025-03-26"}}
+                elif method == "tools/call":
+                    tool_name = msg["params"]["name"]
+                    calls.append(tool_name)
+                    if tool_name == "asset-list":
+                        raise AssertionError("asset-list should not be called when preloaded_mcp_items is supplied")
+                    if tool_name == "read-raw-asset":
+                        payload = {
+                            "jsonrpc": "2.0",
+                            "id": msg.get("id"),
+                            "result": {"content": [{"type": "text", "text": sample_ui}]},
+                        }
+                    else:
+                        payload = {"jsonrpc": "2.0", "id": msg.get("id"), "result": {"structuredContent": {}}}
+                else:
+                    payload = {"jsonrpc": "2.0", "id": msg.get("id"), "result": {}}
+
+                encoded = json.dumps(payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockImportMcpHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                out_root = root / "previews"
+                cat_dir = out_root / "_catalog"
+                res = imp.run_import_pipeline(
+                    mcp_url=f"http://127.0.0.1:{port}/mcp",
+                    mcp_assets=["Assets/HUDs/TestPanel.ui"],
+                    preloaded_mcp_items=[
+                        {
+                            "id": "uid-test-1",
+                            "name": "TestPanel.ui",
+                            "path": "Assets/HUDs/TestPanel.ui",
+                            "suggestedSlug": "test-panel",
+                        }
+                    ],
+                    out_root=out_root,
+                    catalog_dir=cat_dir,
+                    workspace_root=root,
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["totalImported"], 1)
+                self.assertEqual(calls, ["read-raw-asset"])
+                self.assertTrue((out_root / "test-panel" / "index.html").is_file())
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

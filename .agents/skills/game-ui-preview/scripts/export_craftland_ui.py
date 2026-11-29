@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -26,8 +27,7 @@ import sys
 import time
 import tomllib
 from typing import Any
-import urllib.error
-import urllib.request
+import urllib.parse
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -42,38 +42,116 @@ def slug_to_pascal_draft(slug: str) -> str:
     return base if base.endswith("Draft") else f"{base}Draft"
 
 
+def _normalize_mcp_url(url: str) -> str:
+    """Rewrite localhost to 127.0.0.1 to avoid Windows IPv6 (::1) resolution delays."""
+    raw = str(url or "").strip()
+    if not raw:
+        return raw
+    parts = urllib.parse.urlsplit(raw)
+    if (parts.hostname or "").lower() == "localhost":
+        auth = ""
+        if parts.username:
+            auth = parts.username
+            if parts.password:
+                auth += f":{parts.password}"
+            auth += "@"
+        port_part = f":{parts.port}" if parts.port else ""
+        parts = parts._replace(netloc=f"{auth}127.0.0.1{port_part}")
+        return urllib.parse.urlunsplit(parts)
+    return raw
+
+
 class CraftlandMcpClient:
-    """Minimal stdlib Streamable HTTP MCP client for Craftland Studio."""
+    """Minimal stdlib Streamable HTTP MCP client for Craftland Studio with keep-alive."""
 
     def __init__(self, url: str) -> None:
-        self.url = url
+        self.url = _normalize_mcp_url(url)
+        parsed = urllib.parse.urlsplit(self.url)
+        self._scheme = (parsed.scheme or "http").lower()
+        self._host = parsed.hostname or "127.0.0.1"
+        self._port = parsed.port or (443 if self._scheme == "https" else 80)
+        path = parsed.path or "/"
+        self._target = f"{path}?{parsed.query}" if parsed.query else path
         self.session_id: str | None = None
         self._req_id = 0
+        self._conn: http.client.HTTPConnection | None = None
+
+    def _get_connection(self) -> http.client.HTTPConnection:
+        if self._conn is None:
+            if self._scheme == "https":
+                self._conn = http.client.HTTPSConnection(self._host, self._port, timeout=60)
+            else:
+                self._conn = http.client.HTTPConnection(self._host, self._port, timeout=60)
+        return self._conn
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
 
     def _post(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             "MCP-Protocol-Version": "2025-03-26",
+            "Connection": "keep-alive",
         }
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
-        req = urllib.request.Request(
-            self.url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                self.session_id = resp.headers.get("Mcp-Session-Id") or self.session_id
-                body = resp.read().decode("utf-8")
-                ctype = resp.headers.get("Content-Type", "")
-        except urllib.error.URLError as exc:
+        encoded = json.dumps(payload).encode("utf-8")
+
+        resp_status = 0
+        resp_reason = ""
+        ctype = ""
+        body = ""
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                conn = self._get_connection()
+                conn.request("POST", self._target, body=encoded, headers=headers)
+                resp = conn.getresponse()
+                raw_bytes = resp.read()
+                resp_status = resp.status
+                resp_reason = resp.reason or ""
+                self.session_id = resp.getheader("Mcp-Session-Id") or self.session_id
+                ctype = resp.getheader("Content-Type") or ""
+                body = raw_bytes.decode("utf-8")
+                if (resp.getheader("Connection") or "").lower() == "close":
+                    self.close()
+                last_exc = None
+                break
+            except (
+                http.client.RemoteDisconnected,
+                http.client.BadStatusLine,
+                ConnectionResetError,
+                BrokenPipeError,
+            ) as exc:
+                self.close()
+                last_exc = exc
+                if attempt == 0:
+                    continue
+            except (OSError, http.client.HTTPException) as exc:
+                self.close()
+                raise RuntimeError(
+                    f"Cannot reach Craftland Studio MCP at {self.url} ({exc}). "
+                    "Please open Craftland Studio on the project first."
+                ) from exc
+
+        if last_exc is not None:
             raise RuntimeError(
-                f"Cannot reach Craftland Studio MCP at {self.url} ({exc}). "
+                f"Cannot reach Craftland Studio MCP at {self.url} ({last_exc}). "
                 "Please open Craftland Studio on the project first."
-            ) from exc
+            ) from last_exc
+
+        if resp_status >= 400:
+            detail = body.strip() or f"HTTP {resp_status} {resp_reason}".strip()
+            raise RuntimeError(
+                f"Cannot reach Craftland Studio MCP at {self.url} (HTTP {resp_status}: {detail}). "
+                "Please open Craftland Studio on the project first."
+            )
 
         if not body.strip():
             return None

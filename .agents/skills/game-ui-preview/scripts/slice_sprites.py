@@ -1023,6 +1023,10 @@ def run_studio_server(
         allow_reuse_address = True
         daemon_threads = True
 
+    mcp_cache_lock = threading.Lock()
+    mcp_client_cache: dict[str, Any] = {}
+    mcp_ui_list_cache: dict[str, list[dict[str, Any]]] = {}
+
     class StudioRequestHandler(SimpleHTTPRequestHandler):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, directory=str(resolved_root), **kwargs)
@@ -1103,40 +1107,63 @@ def run_studio_server(
             if req_path == "/api/import-ui-sources":
                 try:
                     from export_craftland_ui import discover_mcp_info
-                    from import_craftland_ui import slugify_ui_name
+                    from import_craftland_ui import (
+                        build_local_ui_items,
+                        discover_local_ui_files,
+                        slugify_ui_name,
+                    )
 
                     mcp_url, mcp_source = discover_mcp_info(resolved_root)
                 except Exception:
                     mcp_url, mcp_source = None, None
+                    discover_local_ui_files = None
+                    build_local_ui_items = None
                     slugify_ui_name = lambda s: Path(str(s)).stem.lower()
 
-                local_uis: list[dict[str, str]] = []
+                is_craftland = (resolved_root / "main.gproj").is_file() or (
+                    (resolved_root / "Assets").is_dir() and (resolved_root / "ProjectSettings").is_dir()
+                )
+                local_uis: list[dict[str, Any]] = []
                 assets_dir = resolved_root / "Assets"
                 if assets_dir.is_dir():
-                    for ui_file in sorted(assets_dir.rglob("*.ui"), key=lambda p: p.as_posix().lower()):
-                        if not ui_file.is_file():
-                            continue
+                    if discover_local_ui_files is not None and build_local_ui_items is not None:
                         try:
-                            rel = ui_file.resolve().relative_to(resolved_root).as_posix()
-                        except ValueError:
-                            rel = ui_file.as_posix()
-                        local_uis.append(
-                            {
-                                "path": rel,
-                                "name": ui_file.name,
-                                "suggestedSlug": slugify_ui_name(ui_file.name),
-                            }
-                        )
-                        if len(local_uis) >= 200:
-                            break
+                            ui_files = discover_local_ui_files(assets_dir)
+                            local_uis = build_local_ui_items(
+                                ui_files,
+                                workspace_root=resolved_root,
+                                base_root=resolved_root,
+                            )
+                        except FileNotFoundError:
+                            local_uis = []
+                    else:
+                        for ui_file in sorted(assets_dir.rglob("*.ui"), key=lambda p: p.as_posix().lower()):
+                            if not ui_file.is_file():
+                                continue
+                            try:
+                                rel = ui_file.resolve().relative_to(resolved_root).as_posix()
+                            except ValueError:
+                                rel = ui_file.as_posix()
+                            local_uis.append(
+                                {
+                                    "id": rel,
+                                    "path": rel,
+                                    "displayPath": rel,
+                                    "name": ui_file.name,
+                                    "entityCount": None,
+                                    "suggestedSlug": slugify_ui_name(ui_file.name),
+                                }
+                            )
                 self._send_json(
                     200,
                     {
                         "ok": True,
                         "projectRoot": resolved_root.as_posix(),
+                        "isCraftlandProject": is_craftland,
                         "mcpDetected": bool(mcp_url),
                         "mcpUrl": mcp_url,
                         "mcpSource": mcp_source,
+                        "defaultLocalPath": "Assets" if local_uis else "",
                         "localUiCount": len(local_uis),
                         "localUiFiles": local_uis,
                     },
@@ -1185,6 +1212,8 @@ def run_studio_server(
                 source = str(data.get("source") or "mcp").strip().lower()
                 if source == "local":
                     raw_path = str(data.get("localPath") or "").strip()
+                    if not raw_path and (resolved_root / "Assets").is_dir():
+                        raw_path = "Assets"
                     if not raw_path:
                         self._send_json(200, {"ok": False, "error": "Please enter a local .ui file or folder path."})
                         return
@@ -1192,20 +1221,25 @@ def run_studio_server(
                     if not cand.is_absolute():
                         cand = (resolved_root / cand).resolve()
                     try:
-                        from import_craftland_ui import discover_local_ui_files, slugify_ui_name
+                        from build_gallery import detect_craftland_project_root
+                        from import_craftland_ui import build_local_ui_items, discover_local_ui_files
 
                         ui_files = discover_local_ui_files(cand)
-                        items = [
+                        base_root = detect_craftland_project_root(cand) or (cand if cand.is_dir() else cand.parent)
+                        items = build_local_ui_items(
+                            ui_files,
+                            workspace_root=resolved_root,
+                            base_root=base_root,
+                        )
+                        self._send_json(
+                            200,
                             {
-                                "id": p.as_posix(),
-                                "name": p.name,
-                                "path": p.as_posix(),
-                                "entityCount": None,
-                                "suggestedSlug": slugify_ui_name(p.name),
-                            }
-                            for p in ui_files
-                        ]
-                        self._send_json(200, {"ok": True, "source": "local", "items": items})
+                                "ok": True,
+                                "source": "local",
+                                "scannedPath": cand.as_posix(),
+                                "items": items,
+                            },
+                        )
                     except Exception as exc:
                         self._send_json(200, {"ok": False, "error": str(exc)})
                     return
@@ -1221,11 +1255,45 @@ def run_studio_server(
                 if not mcp_url_val:
                     self._send_json(200, {"ok": False, "error": "Please provide a Craftland Studio MCP URL."})
                     return
+                force_refresh = bool(data.get("forceRefresh", False))
                 try:
+                    from export_craftland_ui import CraftlandMcpClient, _normalize_mcp_url
                     from import_craftland_ui import list_mcp_ui_assets
 
-                    items = list_mcp_ui_assets(mcp_url_val)
-                    self._send_json(200, {"ok": True, "source": "mcp", "items": items})
+                    norm_url = _normalize_mcp_url(mcp_url_val)
+                    with mcp_cache_lock:
+                        if not force_refresh and norm_url in mcp_ui_list_cache:
+                            self._send_json(
+                                200,
+                                {
+                                    "ok": True,
+                                    "source": "mcp",
+                                    "cached": True,
+                                    "items": mcp_ui_list_cache[norm_url],
+                                },
+                            )
+                            return
+
+                        client = mcp_client_cache.get(norm_url)
+                        if client is None:
+                            client = CraftlandMcpClient(norm_url)
+                            client.initialize()
+                            mcp_client_cache[norm_url] = client
+                        try:
+                            items = list_mcp_ui_assets(norm_url, client=client)
+                        except Exception:
+                            try:
+                                client.close()
+                            except Exception:
+                                pass
+                            mcp_client_cache.pop(norm_url, None)
+                            client = CraftlandMcpClient(norm_url)
+                            client.initialize()
+                            mcp_client_cache[norm_url] = client
+                            items = list_mcp_ui_assets(norm_url, client=client)
+
+                        mcp_ui_list_cache[norm_url] = items
+                    self._send_json(200, {"ok": True, "source": "mcp", "cached": False, "items": items})
                 except Exception as exc:
                     self._send_json(200, {"ok": False, "error": str(exc)})
                 return
@@ -1263,10 +1331,24 @@ def run_studio_server(
                             run_verify=run_verify,
                         )
                     else:
+                        from export_craftland_ui import _normalize_mcp_url, discover_mcp_info
+
                         mcp_url_val = str(data.get("mcpUrl") or "").strip() or None
+                        lookup_url = mcp_url_val
+                        if not lookup_url:
+                            try:
+                                lookup_url, _ = discover_mcp_info(resolved_root)
+                            except Exception:
+                                lookup_url = None
+                        cached_items = None
+                        if lookup_url:
+                            norm_lookup = _normalize_mcp_url(lookup_url)
+                            with mcp_cache_lock:
+                                cached_items = mcp_ui_list_cache.get(norm_lookup)
                         imp_res = run_import_pipeline(
                             mcp_url=mcp_url_val,
                             mcp_assets=items_str,
+                            preloaded_mcp_items=cached_items,
                             out_root=previews_root,
                             catalog_dir=resolved_catalog,
                             workspace_root=resolved_root,
