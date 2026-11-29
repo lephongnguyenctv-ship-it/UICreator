@@ -129,3 +129,12 @@ python .agents/skills/game-ui-preview/scripts/scaffold_preview.py --slug "my-inv
 ```powershell
 node .agents/skills/game-ui-preview/scripts/verify_ui.mjs --page "previews/<slug>/index.html" --out "previews/<slug>/verification" --mode both
 ```
+
+**7. Import Craftland `.ui` files into HTML previews (or click `Import .ui` in the Preview Hub):**
+```powershell
+# Local .ui file or folder (offline)
+python .agents/skills/game-ui-preview/scripts/import_craftland_ui.py --ui "C:/path/to/Project/Assets/HUDs/Currency.ui"
+
+# Via Craftland Studio MCP (list, select, or --all)
+python .agents/skills/game-ui-preview/scripts/import_craftland_ui.py --mcp-url "http://127.0.0.1:<port>/.../mcp" --ui-asset "Assets/HUDs/Currency.ui" --verify
+```

@@ -3839,3 +3839,140 @@ body.clean-mode #__px_safe_zones__ {
   border-color: rgba(248, 113, 113, 0.9);
   box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.4);
 }
+
+/* ==========================================================================
+   Craftland Imported UI Primitives (.ui -> HTML)
+   ========================================================================== */
+
+.px-cl-root {
+  --pixel-scale: 1;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--px-font-craftland);
+}
+
+.px-cl-root .px-img-filled.px-tint-mask:not(img),
+.px-cl-root .px-img-simple.px-tint-mask:not(img),
+.px-cl-root .px-img-fit.px-tint-mask:not(img) {
+  background-image: none !important;
+  -webkit-mask-size: 100% 100%;
+  mask-size: 100% 100%;
+}
+
+.px-cl-node {
+  box-sizing: border-box;
+}
+
+.px-cl-inactive {
+  display: none !important;
+}
+
+.px-cl-text {
+  font-family: var(--px-font-craftland);
+  line-height: 1.15;
+  white-space: pre-wrap;
+  word-break: break-word;
+  display: flex;
+  pointer-events: none;
+}
+
+.px-cl-text-inner {
+  display: block;
+  width: 100%;
+}
+
+.px-cl-ov-overflow {
+  overflow: visible;
+  white-space: pre;
+  word-break: normal;
+}
+
+.px-cl-ov-overflow .px-cl-text-inner {
+  width: auto;
+  flex-shrink: 0;
+}
+
+.px-cl-ov-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.px-cl-ov-ellipsis .px-cl-text-inner {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.px-cl-ov-clip {
+  overflow: hidden;
+}
+
+.px-cl-ov-scroll {
+  overflow: auto;
+  pointer-events: auto;
+}
+
+.px-cl-button {
+  appearance: none;
+  background-color: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+body.mode-interactive .px-cl-button:not(.px-btn-passthrough):active {
+  filter: brightness(0.85);
+}
+
+.px-cl-layout-grid > .px-cl-node:not(.px-cl-inactive),
+.px-cl-layout-fill > .px-cl-node:not(.px-cl-inactive) {
+  position: relative !important;
+  left: auto !important;
+  right: auto !important;
+  top: auto !important;
+  bottom: auto !important;
+}
+
+.px-cl-unsupported {
+  background: transparent;
+}
+
+body.mode-wireframe .px-cl-unsupported,
+body.mode-edit .px-cl-unsupported {
+  outline: 1px dashed rgba(96, 165, 250, 0.7);
+  outline-offset: -1px;
+  background-color: rgba(30, 58, 138, 0.14);
+}
+
+body.mode-wireframe .px-cl-unsupported::after,
+body.mode-edit .px-cl-unsupported::after {
+  content: attr(data-craftland-badge);
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: var(--px-font-pixel);
+  font-size: 9px;
+  line-height: 1.2;
+  color: #bfdbfe;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(96, 165, 250, 0.55);
+  pointer-events: none;
+  z-index: 2;
+}
+
+#game-canvas.is-wireframe .px-cl-image,
+#game-canvas.is-wireframe .px-cl-button {
+  border-image-source: none !important;
+  background-image: none !important;
+  background-color: rgba(30, 41, 59, 0.72) !important;
+  box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.65) !important;
+}
+

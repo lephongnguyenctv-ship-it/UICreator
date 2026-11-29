@@ -916,16 +916,36 @@ def apply_plan_to_craftland_mcp(
             if src_val:
                 props["button.spriteName"] = src_val
 
+        passthrough_props = ent.get("passthroughProps")
+        has_passthrough = isinstance(passthrough_props, dict) and len(passthrough_props) > 0
+        base_props = dict(props)
+        if has_passthrough:
+            for pk, pv in passthrough_props.items():
+                if pk not in base_props:
+                    props[pk] = pv
+
         try:
             client.call_tool(
                 "asset-entity-update",
                 {"assetId": ui_id, "entityIds": created_id, "properties": props},
             )
         except Exception as exc:
-            # If image.source / button.spriteName failed (e.g. lib:// texture id format), retry without texture and warn
+            # If passthroughProps or image.source / button.spriteName failed, retry with safe base properties and warn
+            if has_passthrough:
+                try:
+                    client.call_tool(
+                        "asset-entity-update",
+                        {"assetId": ui_id, "entityIds": created_id, "properties": base_props},
+                    )
+                    mcp_warnings.append(
+                        f'Widget "{final_name}" ({entity_type}) recreated, but some passthrough properties failed via MCP ({exc}).'
+                    )
+                    continue
+                except Exception:
+                    pass
             if "image.source" in props or "button.spriteName" in props:
                 fallback_props = {
-                    k: v for k, v in props.items() if k not in ("image.source", "button.spriteName")
+                    k: v for k, v in base_props.items() if k not in ("image.source", "button.spriteName")
                 }
                 client.call_tool(
                     "asset-entity-update",

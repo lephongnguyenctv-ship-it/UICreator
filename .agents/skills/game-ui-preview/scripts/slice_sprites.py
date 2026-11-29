@@ -1100,6 +1100,48 @@ def run_studio_server(
                     },
                 )
                 return
+            if req_path == "/api/import-ui-sources":
+                try:
+                    from export_craftland_ui import discover_mcp_info
+                    from import_craftland_ui import slugify_ui_name
+
+                    mcp_url, mcp_source = discover_mcp_info(resolved_root)
+                except Exception:
+                    mcp_url, mcp_source = None, None
+                    slugify_ui_name = lambda s: Path(str(s)).stem.lower()
+
+                local_uis: list[dict[str, str]] = []
+                assets_dir = resolved_root / "Assets"
+                if assets_dir.is_dir():
+                    for ui_file in sorted(assets_dir.rglob("*.ui"), key=lambda p: p.as_posix().lower()):
+                        if not ui_file.is_file():
+                            continue
+                        try:
+                            rel = ui_file.resolve().relative_to(resolved_root).as_posix()
+                        except ValueError:
+                            rel = ui_file.as_posix()
+                        local_uis.append(
+                            {
+                                "path": rel,
+                                "name": ui_file.name,
+                                "suggestedSlug": slugify_ui_name(ui_file.name),
+                            }
+                        )
+                        if len(local_uis) >= 200:
+                            break
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "projectRoot": resolved_root.as_posix(),
+                        "mcpDetected": bool(mcp_url),
+                        "mcpUrl": mcp_url,
+                        "mcpSource": mcp_source,
+                        "localUiCount": len(local_uis),
+                        "localUiFiles": local_uis,
+                    },
+                )
+                return
             if req_path == "/api/previews":
                 payload = build_gallery(
                     previews_root=previews_root,
@@ -1117,7 +1159,13 @@ def run_studio_server(
                 self._send_json(200, {"ok": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
-            if req_path not in ("/api/save-slice9", "/api/save-ui-edits", "/api/export-craftland-ui"):
+            if req_path not in (
+                "/api/save-slice9",
+                "/api/save-ui-edits",
+                "/api/export-craftland-ui",
+                "/api/list-craftland-uis",
+                "/api/import-craftland-ui",
+            ):
                 self._send_json(404, {"ok": False, "error": f"Unknown endpoint: {req_path}"})
                 return
 
@@ -1131,6 +1179,105 @@ def run_studio_server(
 
             if not isinstance(data, dict):
                 self._send_json(400, {"ok": False, "error": "Expected JSON object"})
+                return
+
+            if req_path == "/api/list-craftland-uis":
+                source = str(data.get("source") or "mcp").strip().lower()
+                if source == "local":
+                    raw_path = str(data.get("localPath") or "").strip()
+                    if not raw_path:
+                        self._send_json(200, {"ok": False, "error": "Please enter a local .ui file or folder path."})
+                        return
+                    cand = Path(raw_path)
+                    if not cand.is_absolute():
+                        cand = (resolved_root / cand).resolve()
+                    try:
+                        from import_craftland_ui import discover_local_ui_files, slugify_ui_name
+
+                        ui_files = discover_local_ui_files(cand)
+                        items = [
+                            {
+                                "id": p.as_posix(),
+                                "name": p.name,
+                                "path": p.as_posix(),
+                                "entityCount": None,
+                                "suggestedSlug": slugify_ui_name(p.name),
+                            }
+                            for p in ui_files
+                        ]
+                        self._send_json(200, {"ok": True, "source": "local", "items": items})
+                    except Exception as exc:
+                        self._send_json(200, {"ok": False, "error": str(exc)})
+                    return
+
+                mcp_url_val = str(data.get("mcpUrl") or "").strip()
+                if not mcp_url_val:
+                    try:
+                        from export_craftland_ui import discover_mcp_info
+
+                        mcp_url_val, _ = discover_mcp_info(resolved_root)
+                    except Exception:
+                        mcp_url_val = ""
+                if not mcp_url_val:
+                    self._send_json(200, {"ok": False, "error": "Please provide a Craftland Studio MCP URL."})
+                    return
+                try:
+                    from import_craftland_ui import list_mcp_ui_assets
+
+                    items = list_mcp_ui_assets(mcp_url_val)
+                    self._send_json(200, {"ok": True, "source": "mcp", "items": items})
+                except Exception as exc:
+                    self._send_json(200, {"ok": False, "error": str(exc)})
+                return
+
+            if req_path == "/api/import-craftland-ui":
+                source = str(data.get("source") or "mcp").strip().lower()
+                raw_items = data.get("items")
+                if not isinstance(raw_items, list) or not raw_items:
+                    self._send_json(200, {"ok": False, "error": "Please select at least one .ui item to import."})
+                    return
+                items_str = [str(x).strip() for x in raw_items if str(x).strip()]
+                overwrite = bool(data.get("overwrite", True))
+                run_verify = bool(data.get("runVerify", False))
+                save_mcp = bool(data.get("saveMcpConfig", False))
+                src_proj_raw = str(data.get("sourceProjectRoot") or "").strip()
+                src_proj = Path(src_proj_raw).resolve() if src_proj_raw else None
+
+                try:
+                    from import_craftland_ui import run_import_pipeline
+
+                    if source == "local":
+                        local_paths: list[Path] = []
+                        for item_p in items_str:
+                            cand = Path(item_p)
+                            if not cand.is_absolute():
+                                cand = (resolved_root / cand).resolve()
+                            local_paths.append(cand)
+                        imp_res = run_import_pipeline(
+                            local_ui_paths=local_paths,
+                            out_root=previews_root,
+                            catalog_dir=resolved_catalog,
+                            workspace_root=resolved_root,
+                            source_project_root=src_proj,
+                            overwrite=overwrite,
+                            run_verify=run_verify,
+                        )
+                    else:
+                        mcp_url_val = str(data.get("mcpUrl") or "").strip() or None
+                        imp_res = run_import_pipeline(
+                            mcp_url=mcp_url_val,
+                            mcp_assets=items_str,
+                            out_root=previews_root,
+                            catalog_dir=resolved_catalog,
+                            workspace_root=resolved_root,
+                            source_project_root=src_proj,
+                            overwrite=overwrite,
+                            run_verify=run_verify,
+                            save_mcp_config=save_mcp,
+                        )
+                    self._send_json(200, imp_res)
+                except Exception as exc:
+                    self._send_json(200, {"ok": False, "error": str(exc)})
                 return
 
             if req_path == "/api/export-craftland-ui":

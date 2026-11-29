@@ -228,3 +228,23 @@ Once the user approves the Craftland preview (`data-ui-profile="craftland"`), co
      --mcp-url "<mcp_url_if_not_auto_detected>" `
      --snapshot
    ```
+
+---
+
+## Importing Existing Craftland `.ui` Files → HTML Preview
+
+Use `import_craftland_ui.py` (or click **`Import .ui`** in the **Game UI Preview Hub** while `slice_sprites.py --serve` is running) to convert existing Craftland Studio `.ui` files—either from local disk or via Craftland MCP—into interactive `UICreator` HTML previews (`previews/<slug>/index.html`):
+
+- **Supported Core Widgets**: `UIRootEntity`, `UIEmptyEntity`, `UIImageEntity` (including 9-slice, `Simple`/`Tiled`/`Filled`/`Fit`, tint, flip, non-identity gradients), `UIButtonEntity`, and `UITextEntity` (with responsive CSS RectTransform anchors/pivots/rotation across all 4 Craftland resolutions, plus `activeSelf: false` hidden preservation).
+- **Graceful Passthrough for Unsupported Widgets**: Complex widgets (`UIScrollViewEntity`, `UILayoutEntityV2`, `UIEasyListEntity`, `UIProfileEntity`, `UI3DContainerEntity`, `UIInputEntity`, etc.) degrade to plain RectTransform containers (`overflow: hidden` / CSS Grid & Flex layout preservation for child widgets) and carry `data-craftland-type` + `data-craftland-props` so they survive `.ui` → HTML → `.ui` round-trip exports via `export_craftland_ui.py`.
+
+```powershell
+# List .ui assets from Craftland MCP
+python .agents/skills/game-ui-preview/scripts/import_craftland_ui.py --mcp-url "<mcp_url>" --list
+
+# Convert specific or all MCP .ui assets (with optional Playwright QA & MCP snapshot)
+python .agents/skills/game-ui-preview/scripts/import_craftland_ui.py --mcp-url "<mcp_url>" --ui-asset "Assets/HUDs/Currency.ui" --verify --snapshot-compare
+
+# Convert local .ui file(s) or folder offline
+python .agents/skills/game-ui-preview/scripts/import_craftland_ui.py --ui-dir "C:/path/to/Project/Assets/HUDs"
+```

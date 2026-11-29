@@ -671,6 +671,140 @@
       image-rendering: pixelated;
       border-radius: 6px;
     }
+
+    /* Import .ui Modal */
+    .hub-import-box {
+      width: 680px;
+      max-width: 94vw;
+      max-height: 90vh;
+    }
+
+    .hub-import-body {
+      padding: 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: #14171f;
+    }
+
+    .hub-import-banner {
+      padding: 9px 12px;
+      border-radius: 7px;
+      border: 1px solid rgba(234, 179, 8, 0.45);
+      background: rgba(234, 179, 8, 0.12);
+      color: #fde68a;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+
+    .hub-import-banner.is-ok {
+      border-color: rgba(74, 222, 128, 0.45);
+      background: rgba(47, 111, 62, 0.22);
+      color: #dcfce7;
+    }
+
+    .hub-import-banner.is-error {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.14);
+      color: #fecaca;
+    }
+
+    .hub-import-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .hub-import-row .hub-input {
+      flex: 1;
+      min-width: 220px;
+    }
+
+    .hub-import-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .hub-import-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--hub-muted);
+      cursor: pointer;
+    }
+
+    .hub-import-list {
+      border: 1px solid var(--hub-border);
+      border-radius: 8px;
+      background: var(--hub-surface);
+      max-height: 240px;
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .hub-import-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+
+    .hub-import-item:hover {
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .hub-import-item-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .hub-import-item-path {
+      color: var(--hub-text);
+      font-family: var(--hub-font-mono);
+      font-size: 11px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .hub-import-item-meta {
+      color: var(--hub-muted);
+      font-size: 11px;
+      flex-shrink: 0;
+    }
+
+    .hub-import-results {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+    }
+
+    .hub-import-result-row {
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--hub-border);
+      background: var(--hub-surface);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
   </style>
 </head>
 <body>
@@ -688,6 +822,7 @@
     <nav class="hub-tabs" aria-label="Hub Sections">
       <button type="button" class="hub-btn is-active" data-hub-tab="previews">UI Previews</button>
       <button type="button" class="hub-btn" data-hub-tab="catalog">Sprite Catalog &amp; Contact Sheets</button>
+      <button type="button" id="hub-import-open-btn" class="hub-btn hub-btn--primary">Import .ui</button>
     </nav>
   </header>
 
@@ -772,6 +907,70 @@
     </div>
   </div>
 
+  <div id="hub-import-modal" class="hub-modal" role="dialog" aria-modal="true" aria-label="Import Craftland .ui">
+    <div class="hub-modal-box hub-import-box">
+      <div class="hub-modal-head">
+        <span>Import Craftland <code>.ui</code> → HTML Preview</span>
+        <button type="button" id="hub-import-close" class="hub-btn hub-btn--sm">Close</button>
+      </div>
+      <div class="hub-import-body">
+        <div id="hub-import-offline-banner" class="hub-import-banner" style="display:none;">
+          Studio Backend is offline. Start it via <code>launch_ui_hub.bat</code> to import from the browser, or run CLI:<br>
+          <code>python .agents/skills/game-ui-preview/scripts/import_craftland_ui.py --mcp-url &quot;&lt;url&gt;&quot; --all</code>
+        </div>
+
+        <div class="hub-import-row">
+          <span class="hub-label">Source</span>
+          <button type="button" class="hub-btn hub-btn--sm is-active" data-import-source="mcp">Craftland MCP</button>
+          <button type="button" class="hub-btn hub-btn--sm" data-import-source="local">Local .ui File / Folder</button>
+        </div>
+
+        <div id="hub-import-mcp-fields" class="hub-import-field">
+          <label class="hub-label" for="hub-import-mcp-url">Craftland Studio MCP URL</label>
+          <div class="hub-import-row">
+            <input id="hub-import-mcp-url" class="hub-input" type="text" placeholder="http://127.0.0.1:xxxx/.../mcp">
+            <button type="button" id="hub-import-load-btn" class="hub-btn hub-btn--sm">Load UI List</button>
+          </div>
+          <label class="hub-import-check">
+            <input id="hub-import-save-mcp" type="checkbox">
+            <span>Save MCP URL to <code>.mcp.json</code></span>
+          </label>
+        </div>
+
+        <div id="hub-import-local-fields" class="hub-import-field" style="display:none;">
+          <label class="hub-label" for="hub-import-local-path">Local .ui File or Folder Path</label>
+          <div class="hub-import-row">
+            <input id="hub-import-local-path" class="hub-input" type="text" placeholder="Assets/HUDs or C:/path/to/Project/Assets/HUDs/Currency.ui">
+            <button type="button" id="hub-import-scan-btn" class="hub-btn hub-btn--sm">Scan Path</button>
+          </div>
+          <label class="hub-label" for="hub-import-source-root">Source Craftland Project Root (optional, for external PNG/.meta lookup)</label>
+          <input id="hub-import-source-root" class="hub-input" type="text" placeholder="Auto-detected from .ui path or MCP">
+        </div>
+
+        <div class="hub-import-row">
+          <input id="hub-import-filter" class="hub-input" type="search" placeholder="Filter .ui files...">
+          <button type="button" id="hub-import-select-all" class="hub-btn hub-btn--sm">Select All</button>
+          <button type="button" id="hub-import-clear-all" class="hub-btn hub-btn--sm">Clear</button>
+        </div>
+
+        <div id="hub-import-list" class="hub-import-list">
+          <div class="hub-import-item-meta" style="padding:12px; text-align:center;">Click &ldquo;Load UI List&rdquo; or &ldquo;Scan Path&rdquo; to list Craftland .ui files.</div>
+        </div>
+
+        <div class="hub-import-row" style="justify-content:space-between;">
+          <label class="hub-import-check">
+            <input id="hub-import-verify" type="checkbox">
+            <span>Run Playwright verification (captures thumbnails)</span>
+          </label>
+          <button type="button" id="hub-import-run-btn" class="hub-btn hub-btn--primary" disabled>Import Selected (0)</button>
+        </div>
+
+        <div id="hub-import-status" class="hub-import-banner" style="display:none;"></div>
+        <div id="hub-import-results" class="hub-import-results"></div>
+      </div>
+    </div>
+  </div>
+
   <script src="./_catalog/catalog-data.js"></script>
   <script src="./_catalog/previews-data.js"></script>
   <script>
@@ -788,6 +987,11 @@
         catalogSection: 'both',
         catalogCategory: 'all',
         spriteSearch: '',
+        serverOnline: false,
+        importSource: 'mcp',
+        importItems: [],
+        importSelected: new Set(),
+        importFilter: '',
         previewsCatalog: window.UI_PREVIEWS_CATALOG || { previews: [] },
         spriteCatalog: window.SPRITE_CATALOG || { contact_sheets: [], slices: {} },
       };
@@ -814,12 +1018,15 @@
       }
 
       function setServerStatus(online, text) {
+        state.serverOnline = Boolean(online);
         const pill = document.getElementById('hub-server-status');
         if (!pill) return;
         pill.classList.toggle('is-online', Boolean(online));
         pill.classList.toggle('is-offline', !online);
         const label = pill.querySelector('span:last-child');
         if (label) label.textContent = text;
+        const offlineBanner = document.getElementById('hub-import-offline-banner');
+        if (offlineBanner) offlineBanner.style.display = state.serverOnline ? 'none' : 'block';
       }
 
       async function checkBackendAndRefresh() {
@@ -844,6 +1051,18 @@
                 updateHeaderCounts();
                 renderPreviews();
               }
+            }
+            try {
+              const catRes = await fetch('./_catalog/manifest.json', { cache: 'no-store' });
+              if (catRes.ok) {
+                const catData = await catRes.json();
+                if (catData && typeof catData === 'object') {
+                  state.spriteCatalog = catData;
+                  if (state.activeTab === 'catalog') renderCatalog();
+                }
+              }
+            } catch {
+              // Ignore optional catalog JSON refresh failure
             }
           } else {
             setServerStatus(false, 'Static HTTP Mode — Run launch_ui_hub.bat for Studio Save');
@@ -1078,10 +1297,12 @@
             ? filteredSlices
                 .map(rec => {
                   const f = String(rec.file || '');
+                  const rawProjRel = String(catalog.project_root_rel || '').trim();
+                  const projRel = rawProjRel ? (rawProjRel.endsWith('/') ? rawProjRel : rawProjRel + '/') : '../../';
                   const imgSrc = /^(https?:|data:|\/|\.\.\/)/.test(f)
                     ? f
-                    : (f.startsWith('assets/') || f.startsWith('Sprite sheets/'))
-                      ? `../${f}`
+                    : /^(Assets|assets|Tools|Sprite sheets)\//i.test(f)
+                      ? `./_catalog/${projRel}${f}`
                       : `./_catalog/${f}`;
                   const slice9 = Array.isArray(rec.slice_9) ? `9s:[${rec.slice_9.join(',')}]` : rec.category;
                   return `
@@ -1143,6 +1364,202 @@
       function closeLightbox() {
         const modal = document.getElementById('hub-lightbox');
         if (modal) modal.classList.remove('is-open');
+      }
+
+      function setImportStatus(msg, kind = 'info') {
+        const el = document.getElementById('hub-import-status');
+        if (!el) return;
+        if (!msg) {
+          el.style.display = 'none';
+          el.textContent = '';
+          el.className = 'hub-import-banner';
+          return;
+        }
+        el.style.display = 'block';
+        el.textContent = msg;
+        el.className = `hub-import-banner${kind === 'ok' ? ' is-ok' : kind === 'error' ? ' is-error' : ''}`;
+      }
+
+      function setImportSource(src) {
+        state.importSource = src === 'local' ? 'local' : 'mcp';
+        document.querySelectorAll('[data-import-source]').forEach(b => {
+          b.classList.toggle('is-active', b.getAttribute('data-import-source') === state.importSource);
+        });
+        const mcpBox = document.getElementById('hub-import-mcp-fields');
+        const locBox = document.getElementById('hub-import-local-fields');
+        if (mcpBox) mcpBox.style.display = state.importSource === 'mcp' ? 'flex' : 'none';
+        if (locBox) locBox.style.display = state.importSource === 'local' ? 'flex' : 'none';
+      }
+
+      function renderImportList() {
+        const listEl = document.getElementById('hub-import-list');
+        const runBtn = document.getElementById('hub-import-run-btn');
+        if (!listEl) return;
+        const q = state.importFilter.trim().toLowerCase();
+        const filtered = state.importItems.filter(it => {
+          if (!q) return true;
+          return `${it.name || ''} ${it.path || ''} ${it.suggestedSlug || ''}`.toLowerCase().includes(q);
+        });
+        if (!filtered.length) {
+          listEl.innerHTML = `<div class="hub-import-item-meta" style="padding:12px; text-align:center;">${
+            state.importItems.length ? 'No matching .ui files.' : 'Click "Load UI List" or "Scan Path" to list Craftland .ui files.'
+          }</div>`;
+        } else {
+          listEl.innerHTML = filtered
+            .map(it => {
+              const val = it.path || it.id;
+              const checked = state.importSelected.has(val) ? 'checked' : '';
+              const meta = it.entityCount != null ? `${it.entityCount} entities · ${it.suggestedSlug}` : it.suggestedSlug;
+              return `
+                <label class="hub-import-item">
+                  <span class="hub-import-item-main">
+                    <input type="checkbox" class="hub-import-cb" data-import-val="${esc(val)}" ${checked}>
+                    <span class="hub-import-item-path" title="${esc(val)}">${esc(val)}</span>
+                  </span>
+                  <span class="hub-import-item-meta">${esc(meta || '')}</span>
+                </label>
+              `;
+            })
+            .join('');
+        }
+        if (runBtn) {
+          const cnt = state.importSelected.size;
+          runBtn.textContent = `Import Selected (${cnt})`;
+          runBtn.disabled = !state.serverOnline || cnt === 0;
+        }
+      }
+
+      async function openImportModal() {
+        const modal = document.getElementById('hub-import-modal');
+        if (!modal) return;
+        modal.classList.add('is-open');
+        const offlineBanner = document.getElementById('hub-import-offline-banner');
+        if (offlineBanner) offlineBanner.style.display = state.serverOnline ? 'none' : 'block';
+        setImportStatus('');
+        const resEl = document.getElementById('hub-import-results');
+        if (resEl) resEl.innerHTML = '';
+
+        if (!state.serverOnline) {
+          renderImportList();
+          return;
+        }
+
+        try {
+          const resp = await fetch('/api/import-ui-sources', { cache: 'no-store' });
+          const data = await resp.json();
+          if (data && data.ok) {
+            const urlInput = document.getElementById('hub-import-mcp-url');
+            if (urlInput && !urlInput.value && data.mcpUrl) {
+              urlInput.value = data.mcpUrl;
+            }
+            if (Array.isArray(data.localUiFiles) && data.localUiFiles.length && state.importItems.length === 0 && !data.mcpDetected) {
+              setImportSource('local');
+              state.importItems = data.localUiFiles.map(x => ({ ...x, id: x.path }));
+              renderImportList();
+            }
+          }
+        } catch {
+          // Ignore probe errors
+        }
+        renderImportList();
+      }
+
+      function closeImportModal() {
+        const modal = document.getElementById('hub-import-modal');
+        if (modal) modal.classList.remove('is-open');
+      }
+
+      async function loadImportList(sourceOverride) {
+        if (!state.serverOnline) return;
+        const src = sourceOverride || state.importSource;
+        const mcpUrl = (document.getElementById('hub-import-mcp-url')?.value || '').trim();
+        const localPath = (document.getElementById('hub-import-local-path')?.value || '').trim();
+        setImportStatus(`Loading .ui list from ${src === 'local' ? 'local path' : 'Craftland MCP'}...`);
+        try {
+          const resp = await fetch('/api/list-craftland-uis', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source: src, mcpUrl, localPath }),
+          });
+          const data = await resp.json();
+          if (!data.ok) {
+            setImportStatus(data.error || 'Failed to load .ui list.', 'error');
+            return;
+          }
+          state.importItems = Array.isArray(data.items) ? data.items : [];
+          state.importSelected.clear();
+          renderImportList();
+          setImportStatus(`Found ${state.importItems.length} .ui file(s). Select one or more to import.`, 'ok');
+        } catch (err) {
+          setImportStatus(`Request failed: ${err}`, 'error');
+        }
+      }
+
+      async function runImportSelected() {
+        if (!state.serverOnline || state.importSelected.size === 0) return;
+        const runBtn = document.getElementById('hub-import-run-btn');
+        const resEl = document.getElementById('hub-import-results');
+        const mcpUrl = (document.getElementById('hub-import-mcp-url')?.value || '').trim();
+        const saveMcpConfig = Boolean(document.getElementById('hub-import-save-mcp')?.checked);
+        const sourceProjectRoot = (document.getElementById('hub-import-source-root')?.value || '').trim();
+        const runVerify = Boolean(document.getElementById('hub-import-verify')?.checked);
+        const items = Array.from(state.importSelected);
+
+        if (runBtn) {
+          runBtn.disabled = true;
+          runBtn.textContent = `Importing ${items.length}...`;
+        }
+        if (resEl) resEl.innerHTML = '';
+        setImportStatus(`Converting ${items.length} .ui file(s) to HTML preview(s)${runVerify ? ' + Playwright verify' : ''}...`);
+
+        try {
+          const resp = await fetch('/api/import-craftland-ui', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              source: state.importSource,
+              mcpUrl,
+              saveMcpConfig,
+              items,
+              sourceProjectRoot,
+              overwrite: true,
+              runVerify,
+            }),
+          });
+          const data = await resp.json();
+          if (!data.ok) {
+            setImportStatus(data.error || 'Import failed.', 'error');
+            renderImportList();
+            return;
+          }
+          const imported = Array.isArray(data.imported) ? data.imported : [];
+          setImportStatus(`Imported ${data.totalImported || imported.length} .ui preview(s) successfully.`, 'ok');
+          if (resEl) {
+            resEl.innerHTML = imported
+              .map(it => {
+                const warnCount = Array.isArray(it.warnings) ? it.warnings.length : 0;
+                const verBadge = it.verification ? ` · QA: ${it.verification.status}` : '';
+                return `
+                  <div class="hub-import-result-row">
+                    <div>
+                      <strong>${esc(it.title || it.slug)}</strong>
+                      <span class="hub-import-item-meta">(${it.entityCount || 0} entities · ${it.spriteCount || 0} sprites${warnCount ? ` · ${warnCount} note(s)` : ''}${esc(verBadge)})</span>
+                    </div>
+                    <div class="hub-import-row">
+                      <a class="hub-btn hub-btn--sm hub-btn--primary" href="./${esc(it.slug)}/index.html?mode=final">Open Interactive</a>
+                      <a class="hub-btn hub-btn--sm" href="./${esc(it.slug)}/index.html?mode=edit">Edit UI</a>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
+          }
+          await checkBackendAndRefresh();
+        } catch (err) {
+          setImportStatus(`Import error: ${err}`, 'error');
+        } finally {
+          renderImportList();
+        }
       }
 
       function wireEvents() {
@@ -1224,13 +1641,79 @@
             return;
           }
 
+          if (evt.target.id === 'hub-import-open-btn') {
+            openImportModal();
+            return;
+          }
+
+          if (evt.target.id === 'hub-import-close' || evt.target.id === 'hub-import-modal') {
+            closeImportModal();
+            return;
+          }
+
+          const impSrcBtn = evt.target.closest('[data-import-source]');
+          if (impSrcBtn) {
+            setImportSource(impSrcBtn.getAttribute('data-import-source'));
+            return;
+          }
+
+          if (evt.target.id === 'hub-import-load-btn') {
+            loadImportList('mcp');
+            return;
+          }
+
+          if (evt.target.id === 'hub-import-scan-btn') {
+            loadImportList('local');
+            return;
+          }
+
+          if (evt.target.id === 'hub-import-select-all') {
+            const q = state.importFilter.trim().toLowerCase();
+            state.importItems.forEach(it => {
+              const hay = `${it.name || ''} ${it.path || ''} ${it.suggestedSlug || ''}`.toLowerCase();
+              if (!q || hay.includes(q)) state.importSelected.add(it.path || it.id);
+            });
+            renderImportList();
+            return;
+          }
+
+          if (evt.target.id === 'hub-import-clear-all') {
+            state.importSelected.clear();
+            renderImportList();
+            return;
+          }
+
+          if (evt.target.id === 'hub-import-run-btn') {
+            runImportSelected();
+            return;
+          }
+
           if (evt.target.id === 'hub-refresh-btn') {
             checkBackendAndRefresh();
           }
         });
 
+        document.addEventListener('change', evt => {
+          if (evt.target.classList && evt.target.classList.contains('hub-import-cb')) {
+            const val = evt.target.getAttribute('data-import-val');
+            if (val) {
+              if (evt.target.checked) state.importSelected.add(val);
+              else state.importSelected.delete(val);
+              renderImportList();
+            }
+          }
+        });
+
         document.addEventListener('keydown', evt => {
-          if (evt.key === 'Escape') closeLightbox();
+          if (evt.key === 'Escape') {
+            closeLightbox();
+            closeImportModal();
+          }
+        });
+
+        document.getElementById('hub-import-filter')?.addEventListener('input', evt => {
+          state.importFilter = evt.target.value || '';
+          renderImportList();
         });
 
         document.getElementById('hub-search-input')?.addEventListener('input', evt => {

@@ -827,6 +827,7 @@ async function main() {
         function isPassThroughWrapper(el, spriteInfo, isText, isBtn) {
           if (spriteInfo || isText || isBtn) return false;
           if (el.hasAttribute('data-ui-view')) return true;
+          if (el.getAttribute('data-craftland-unsupported') === 'true') return false;
           const hasSemanticIdentity =
             el.hasAttribute('data-craftland-name') ||
             el.hasAttribute('data-ui-role') ||
@@ -905,6 +906,47 @@ async function main() {
             cs.position === 'absolute';
 
           const transform = computeCraftlandTransform(el, cs, elRect, parentRect, cPath, isFullBleed);
+
+          const unsupportedType =
+            el.getAttribute('data-craftland-unsupported') === 'true'
+              ? (el.getAttribute('data-craftland-type') || '').trim()
+              : '';
+          if (unsupportedType) {
+            let passthroughProps = {};
+            const rawProps = el.getAttribute('data-craftland-props');
+            if (rawProps) {
+              try {
+                const parsed = JSON.parse(rawProps);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  passthroughProps = parsed;
+                }
+              } catch {
+                passthroughProps = {};
+              }
+            }
+            const rawOpacity = parseFloat(cs.opacity || '1');
+            const alpha = Math.round(Math.max(0, Math.min(1, Number.isFinite(rawOpacity) ? rawOpacity : 1)) * 100);
+            rawEntities.push({
+              key: nodeKey,
+              parentKey,
+              entityType: unsupportedType,
+              name,
+              priority,
+              alpha,
+              transform,
+              passthroughProps,
+            });
+            const passthroughKids = Array.from(el.children).filter(c => !shouldSkipElement(c));
+            for (let i = 0; i < passthroughKids.length; i++) {
+              walk(
+                passthroughKids[i],
+                nodeKey,
+                elRect,
+                `${domPath}/${passthroughKids[i].tagName.toLowerCase()}[${i}]`
+              );
+            }
+            return;
+          }
 
           if (isText) {
             const textProps = extractTextProperties(el, cs, cPath);
