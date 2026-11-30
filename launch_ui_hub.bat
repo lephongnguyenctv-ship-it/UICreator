@@ -159,7 +159,7 @@ echo [SETUP] Playwright is not installed in UICreator yet. Running npm install..
 call :find_npm
 if defined NPM_CMD (
   pushd "%UICREATOR_DIR%"
-  call "%NPM_CMD%" install --no-audit --no-fund
+  call "%NPM_CMD%" install --no-audit --no-fund --no-package-lock
   popd
 ) else (
   echo [WARN] npm.cmd not found; run "npm install" inside "%UICREATOR_DIR%" for Export .ui / QA.

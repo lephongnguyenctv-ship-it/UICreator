@@ -341,7 +341,7 @@ if ($nodeExe) {
                 $doNpm = if ($Auto) { $true } else { (Read-Host '      Playwright is not installed in UICreator. Run npm install now? [Y/n]') -notmatch '^(n|no)$' }
                 if ($doNpm) {
                     Write-Host '      Installing Playwright into UICreator (npm install)...'
-                    & $npmCmd install --no-audit --no-fund | Out-Host
+                    & $npmCmd install --no-audit --no-fund --no-package-lock | Out-Host
                     & $nodeExe -e "require('playwright')" 2>$null
                     $hasPw = ($LASTEXITCODE -eq 0)
                 }
