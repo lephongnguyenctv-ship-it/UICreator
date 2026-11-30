@@ -127,15 +127,14 @@ rem 1. Verify UICreator core files (and auto-init submodule if incomplete)
 call :check_core_files
 if not errorlevel 1 goto :core_files_ok
 
-if "%IS_SUBMODULE%"=="1" (
-  echo [SETUP] Submodule files are incomplete; trying git submodule update --init --recursive...
-  call :find_git
-  if defined GIT_EXE (
-    "%GIT_EXE%" -C "%PROJECT_ROOT%" submodule update --init --recursive
-  )
-  call :check_core_files
-  if not errorlevel 1 goto :core_files_ok
+if not "%IS_SUBMODULE%"=="1" goto :missing_script
+echo [SETUP] Submodule files are incomplete; trying git submodule update --init --recursive...
+call :find_git
+if defined GIT_EXE (
+  "%GIT_EXE%" -C "%PROJECT_ROOT%" submodule update --init --recursive
 )
+call :check_core_files
+if not errorlevel 1 goto :core_files_ok
 goto :missing_script
 
 :core_files_ok
@@ -149,24 +148,24 @@ if not defined NODE_EXE (
   goto :check_py_preflight
 )
 
-if exist "%UICREATOR_DIR%\package.json" if not exist "%UICREATOR_DIR%\node_modules\playwright" (
-  if "%CHECK_ONLY%"=="1" (
-    echo [ERROR] Playwright is not installed in "%UICREATOR_DIR%\node_modules\playwright".
-    echo         Run: setup_uicreator.bat --auto --no-pause
-    exit /b 1
-  )
-  echo [SETUP] Playwright is not installed in UICreator yet. Running npm install...
-  call :find_npm
-  if defined NPM_CMD (
-    pushd "%UICREATOR_DIR%"
-    call "%NPM_CMD%" install --no-audit --no-fund
-    popd
-  ) else (
-    echo [WARN] npm.cmd not found; run "npm install" inside "%UICREATOR_DIR%" for Export .ui / QA.
-  )
-  if not exist "%UICREATOR_DIR%\node_modules\playwright" (
-    echo [WARN] Playwright install did not complete; Export .ui and verify_ui.mjs may fail until npm install succeeds.
-  )
+if not exist "%UICREATOR_DIR%\package.json" goto :check_py_preflight
+if exist "%UICREATOR_DIR%\node_modules\playwright" goto :check_py_preflight
+if "%CHECK_ONLY%"=="1" (
+  echo [ERROR] Playwright is not installed in "%UICREATOR_DIR%\node_modules\playwright".
+  echo         Run: setup_uicreator.bat --auto --no-pause
+  exit /b 1
+)
+echo [SETUP] Playwright is not installed in UICreator yet. Running npm install...
+call :find_npm
+if defined NPM_CMD (
+  pushd "%UICREATOR_DIR%"
+  call "%NPM_CMD%" install --no-audit --no-fund
+  popd
+) else (
+  echo [WARN] npm.cmd not found; run "npm install" inside "%UICREATOR_DIR%" for Export .ui / QA.
+)
+if not exist "%UICREATOR_DIR%\node_modules\playwright" (
+  echo [WARN] Playwright install did not complete; Export .ui and verify_ui.mjs may fail until npm install succeeds.
 )
 
 :check_py_preflight
