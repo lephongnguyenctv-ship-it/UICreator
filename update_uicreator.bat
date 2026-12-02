@@ -177,7 +177,7 @@ if exist "%UICREATOR_DIR%\package.json" if not exist "%UICREATOR_DIR%\node_modul
   if defined UPD_NPM_CMD (
     echo Installing Playwright into UICreator...
     pushd "%UICREATOR_DIR%"
-    call "%UPD_NPM_CMD%" install --no-audit --no-fund
+    call "%UPD_NPM_CMD%" install --no-audit --no-fund --no-package-lock
     popd
   )
 )
