@@ -738,6 +738,8 @@ def apply_ui_edits_in_place(previews_root: Path, slug: str, edits_payload: dict[
     raw_orders = edits_payload.get("orderEdits") if isinstance(edits_payload, dict) else {}
     raw_names = edits_payload.get("nameEdits") if isinstance(edits_payload, dict) else {}
     raw_ops = edits_payload.get("structureOps") if isinstance(edits_payload, dict) else []
+    raw_clones = edits_payload.get("clones") if isinstance(edits_payload, dict) else []
+    raw_deleted = edits_payload.get("deletedPaths") if isinstance(edits_payload, dict) else []
 
     clean_text: dict[str, str] = {}
     if isinstance(raw_text, dict):
@@ -995,6 +997,35 @@ def apply_ui_edits_in_place(previews_root: Path, slug: str, edits_payload: dict[
                     continue
                 clean_ops.append({"op": "delete", "targetKey": target_key})
 
+    clean_clones: list[dict[str, str]] = []
+    if isinstance(raw_clones, list):
+        seen_clone_ids: set[str] = set()
+        for item in raw_clones:
+            if not isinstance(item, dict):
+                continue
+            cid = str(item.get("id") or "").strip()
+            src = str(item.get("sourcePath") or "").strip()
+            par = str(item.get("parentPath") or "").strip()
+            if not cid or not src or not par or cid in seen_clone_ids:
+                continue
+            seen_clone_ids.add(cid)
+            clone_entry: dict[str, str] = {"id": cid, "sourcePath": src, "parentPath": par}
+            after = str(item.get("insertAfterPath") or "").strip()
+            if after:
+                clone_entry["insertAfterPath"] = after
+            clean_clones.append(clone_entry)
+
+    clean_deleted: list[str] = []
+    if isinstance(raw_deleted, list):
+        seen_del: set[str] = set()
+        for item in raw_deleted:
+            if not isinstance(item, str):
+                continue
+            dp = item.strip()
+            if dp and dp not in seen_del:
+                seen_del.add(dp)
+                clean_deleted.append(dp)
+
     normalized: dict[str, Any] = {
         "textEdits": clean_text,
         "spriteEdits": clean_sprites,
@@ -1013,6 +1044,10 @@ def apply_ui_edits_in_place(previews_root: Path, slug: str, edits_payload: dict[
         normalized["nameEdits"] = clean_names
     if clean_ops:
         normalized["structureOps"] = clean_ops
+    if clean_clones:
+        normalized["clones"] = clean_clones
+    if clean_deleted:
+        normalized["deletedPaths"] = clean_deleted
 
     edits_json_path = target_dir / "ui-edits.json"
     edits_json_path.write_text(json.dumps(normalized, indent=2) + "\n", encoding="utf-8")

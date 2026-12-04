@@ -4554,4 +4554,49 @@ body.mode-edit .px-cl-empty.px-selected-element {
   box-sizing: border-box;
 }
 
+/* Soft-deleted original widgets in Studio Edit Mode (undoable via Ctrl+Z) */
+#game-canvas [data-ui-deleted="1"] {
+  display: none !important;
+}
+
+/* Undo/Redo toolbar buttons & floating action toast */
+.wb-history-group {
+  display: none;
+}
+
+body.mode-edit .wb-history-group {
+  display: inline-flex;
+}
+
+.wb-btn.is-disabled,
+.wb-btn:disabled {
+  opacity: 0.38;
+  pointer-events: none;
+}
+
+.wb-action-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translate(-50%, 8px);
+  padding: 6px 14px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(250, 204, 21, 0.45);
+  color: #f8fafc;
+  font-family: var(--px-font-pixel);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  z-index: 9999;
+}
+
+.wb-action-toast.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
 

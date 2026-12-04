@@ -104,6 +104,16 @@
     renamingEl: null,
     appliedStructureOpsCount: 0,
     uiEditsAppliedOnce: false,
+    origCraftlandNames: new WeakMap(),
+    history: {
+      stack: [],
+      index: -1,
+      maxSize: 80,
+      isRestoring: false,
+    },
+    clipboard: null,
+    cloneCounter: 0,
+    toastTimer: null,
   };
 
   function snapshotInitialSlice9Defaults() {
@@ -343,6 +353,9 @@
         if (!state.origCanvasPaths.has(child)) {
           state.origCanvasPaths.set(child, p);
           state.pathToOrigEl.set(p, child);
+          if (child.getAttribute && !state.origCraftlandNames.has(child)) {
+            state.origCraftlandNames.set(child, child.getAttribute('data-craftland-name'));
+          }
         }
         if (child.setAttribute && !child.hasAttribute('data-wb-path')) {
           child.setAttribute('data-wb-path', p);
@@ -418,6 +431,16 @@
         : Array.isArray(diskEdits.structureOps)
           ? diskEdits.structureOps.slice()
           : [],
+      clones: Array.isArray(localEdits.clones)
+        ? localEdits.clones.slice()
+        : Array.isArray(diskEdits.clones)
+          ? diskEdits.clones.slice()
+          : [],
+      deletedPaths: Array.isArray(localEdits.deletedPaths)
+        ? localEdits.deletedPaths.slice()
+        : Array.isArray(diskEdits.deletedPaths)
+          ? diskEdits.deletedPaths.slice()
+          : [],
     };
   }
 
@@ -433,6 +456,8 @@
       orderEdits: edits && edits.orderEdits ? edits.orderEdits : {},
       nameEdits: edits && edits.nameEdits ? edits.nameEdits : {},
       structureOps: edits && Array.isArray(edits.structureOps) ? edits.structureOps : [],
+      clones: edits && Array.isArray(edits.clones) ? edits.clones : [],
+      deletedPaths: edits && Array.isArray(edits.deletedPaths) ? edits.deletedPaths : [],
     };
     global.PIXELUI_EDITS = global.PIXELUI_EDITS || {};
     global.PIXELUI_EDITS[slug] = normalized;
@@ -447,7 +472,9 @@
         Object.keys(normalized.imageEdits).length === 0 &&
         Object.keys(normalized.orderEdits).length === 0 &&
         Object.keys(normalized.nameEdits).length === 0 &&
-        normalized.structureOps.length === 0
+        normalized.structureOps.length === 0 &&
+        normalized.clones.length === 0 &&
+        normalized.deletedPaths.length === 0
       ) {
         global.localStorage.removeItem(UI_EDITS_STORAGE_PREFIX + slug);
       } else {
@@ -459,6 +486,9 @@
   }
 
   function persistUiEditsToDisk() {
+    if (!state.history.isRestoring) {
+      recordHistorySnapshot();
+    }
     const slug = getPreviewSlugForEdits();
     const edits = loadUiEdits();
     return postToStudioServer('/api/save-ui-edits', { slug, edits });
@@ -4189,9 +4219,141 @@
     return Promise.resolve({ ok: false });
   }
 
+  const EDIT_MAP_KEYS = ['textEdits', 'spriteEdits', 'transformEdits', 'tintEdits', 'labelEdits', 'imageEdits'];
+
+  function showWorkbenchToast(message) {
+    if (isCleanMode() || !document.body) return;
+    let el = document.getElementById('wb-action-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'wb-action-toast';
+      el.className = 'wb-action-toast';
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-live', 'polite');
+      document.body.appendChild(el);
+    }
+    el.textContent = String(message || '');
+    el.classList.add('is-visible');
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => {
+      el.classList.remove('is-visible');
+    }, 1700);
+  }
+
+  function deepCloneJson(obj) {
+    try {
+      return JSON.parse(JSON.stringify(obj));
+    } catch {
+      return obj;
+    }
+  }
+
+  function registerCloneTreePaths(cloneRoot, cloneId) {
+    if (!cloneRoot || !cloneId) return;
+    const baseKey = `clone:${cloneId}`;
+    cloneRoot.setAttribute('data-ui-clone-id', cloneId);
+    state.origCanvasPaths.set(cloneRoot, baseKey);
+    state.pathToOrigEl.set(baseKey, cloneRoot);
+    function walkClone(parent, subPrefix) {
+      const kids = Array.from(parent.children).filter(c => !isInternalOverlayElement(c));
+      kids.forEach((child, idx) => {
+        const sub = subPrefix ? `${subPrefix}.${idx}` : String(idx);
+        const fullKey = `${baseKey}/${sub}`;
+        state.origCanvasPaths.set(child, fullKey);
+        state.pathToOrigEl.set(fullKey, child);
+        walkClone(child, sub);
+      });
+    }
+    walkClone(cloneRoot, '');
+  }
+
+  function unregisterCloneTreePaths(cloneRoot) {
+    if (!cloneRoot) return;
+    const walkRemove = node => {
+      const p = state.origCanvasPaths.get(node);
+      if (p) {
+        state.origCanvasPaths.delete(node);
+        if (state.pathToOrigEl.get(p) === node) state.pathToOrigEl.delete(p);
+      }
+      state.widgetTransforms.delete(node);
+      state.pendingSavedTransforms.delete(node);
+      state.widgetLabelStates.delete(node);
+      state.widgetImageStates.delete(node);
+      Array.from(node.children).forEach(walkRemove);
+    };
+    walkRemove(cloneRoot);
+  }
+
+  function sanitizeClonedSubtree(root) {
+    if (!root) return;
+    root.removeAttribute('data-ui-deleted');
+    root.removeAttribute('data-ui-clone-id');
+    root.classList.remove('px-selected-element', 'is-hovered', 'is-pressed');
+    if (root.id) root.removeAttribute('id');
+    root.querySelectorAll('.px-tint-overlay, .px-grad-overlay, #__px_transform_gizmo__, #__verify_annotations__').forEach(ov => {
+      ov.remove();
+    });
+    root.querySelectorAll('*').forEach(node => {
+      node.removeAttribute('data-ui-deleted');
+      node.removeAttribute('data-ui-clone-id');
+      node.classList.remove('px-selected-element', 'is-hovered', 'is-pressed');
+      if (node.id) node.removeAttribute('id');
+    });
+  }
+
+  function instantiateCloneSpec(spec) {
+    const canvas = document.getElementById('game-canvas');
+    if (!canvas || !spec || !spec.id || !spec.sourcePath || !spec.parentPath) return null;
+    const cloneKey = `clone:${spec.id}`;
+    const existing = state.pathToOrigEl.get(cloneKey);
+    if (existing && canvas.contains(existing)) return existing;
+
+    const sourceEl = resolveElementByCanvasPath(spec.sourcePath);
+    const parentEl = spec.parentPath === '__canvas__' ? canvas : resolveElementByCanvasPath(spec.parentPath);
+    if (!sourceEl || !parentEl || !canvas.contains(parentEl)) return null;
+
+    const cloned = sourceEl.cloneNode(true);
+    sanitizeClonedSubtree(cloned);
+
+    const afterEl = spec.insertAfterPath ? resolveElementByCanvasPath(spec.insertAfterPath) : null;
+    if (afterEl && afterEl.parentElement === parentEl) {
+      parentEl.insertBefore(cloned, afterEl.nextSibling);
+    } else {
+      const firstOverlay = Array.from(parentEl.children).find(c => isInternalOverlayElement(c));
+      if (firstOverlay) parentEl.insertBefore(cloned, firstOverlay);
+      else parentEl.appendChild(cloned);
+    }
+
+    registerCloneTreePaths(cloned, spec.id);
+    const matchNum = /^clone_(\d+)$/.exec(String(spec.id));
+    if (matchNum) {
+      const n = parseInt(matchNum[1], 10);
+      if (Number.isFinite(n) && n > state.cloneCounter) state.cloneCounter = n;
+    }
+    hydrateSprites(cloned);
+    return cloned;
+  }
+
   function applySavedUiEdits() {
     snapshotOriginalCanvasPaths();
     const edits = loadUiEdits();
+    const cloneSpecs = Array.isArray(edits.clones) ? edits.clones : [];
+    const deletedPaths = Array.isArray(edits.deletedPaths) ? edits.deletedPaths : [];
+
+    let cloneCount = 0;
+    cloneSpecs.forEach(spec => {
+      if (instantiateCloneSpec(spec)) cloneCount += 1;
+    });
+
+    let deletedCount = 0;
+    deletedPaths.forEach(pathKey => {
+      const el = resolveElementByCanvasPath(pathKey);
+      if (el) {
+        el.setAttribute('data-ui-deleted', '1');
+        deletedCount += 1;
+      }
+    });
+
     const spriteEntries = Object.entries(edits.spriteEdits || {});
     const textEntries = Object.entries(edits.textEdits || {});
     const transformEntries = Object.entries(edits.transformEdits || {});
@@ -4293,6 +4455,8 @@
     });
 
     return (
+      cloneCount +
+      deletedCount +
       spriteEntries.length +
       textEntries.length +
       transformEntries.length +
@@ -4324,11 +4488,490 @@
         : Array.isArray(externalEdits.structureOps)
           ? externalEdits.structureOps.slice()
           : [],
+      clones: Array.isArray(existing.clones) && existing.clones.length > 0
+        ? existing.clones
+        : Array.isArray(externalEdits.clones)
+          ? externalEdits.clones.slice()
+          : [],
+      deletedPaths: Array.isArray(existing.deletedPaths) && existing.deletedPaths.length > 0
+        ? existing.deletedPaths
+        : Array.isArray(externalEdits.deletedPaths)
+          ? externalEdits.deletedPaths.slice()
+          : [],
     };
     const count = applySavedUiEdits();
     hydrateSprites(document);
     flushPendingTransforms();
     return count;
+  }
+
+  function updateHistoryButtons() {
+    const canUndo = state.history.index > 0;
+    const canRedo = state.history.index >= 0 && state.history.index < state.history.stack.length - 1;
+    document.querySelectorAll('[data-wb-undo]').forEach(btn => {
+      btn.disabled = !canUndo;
+      btn.classList.toggle('is-disabled', !canUndo);
+    });
+    document.querySelectorAll('[data-wb-redo]').forEach(btn => {
+      btn.disabled = !canRedo;
+      btn.classList.toggle('is-disabled', !canRedo);
+    });
+  }
+
+  function recordHistorySnapshot(forceReset = false) {
+    if (state.history.isRestoring) return;
+    const edits = loadUiEdits();
+    const json = JSON.stringify(edits);
+    const selectedPath = state.selectedEl ? getElementCanvasPath(state.selectedEl) : '';
+    if (forceReset) {
+      state.history.stack = [{ json, edits: JSON.parse(json), selectedPath }];
+      state.history.index = 0;
+      updateHistoryButtons();
+      return;
+    }
+    if (state.history.index >= 0 && state.history.stack[state.history.index] && state.history.stack[state.history.index].json === json) {
+      return;
+    }
+    if (state.history.index < state.history.stack.length - 1) {
+      state.history.stack = state.history.stack.slice(0, state.history.index + 1);
+    }
+    state.history.stack.push({ json, edits: JSON.parse(json), selectedPath });
+    if (state.history.stack.length > state.history.maxSize) {
+      state.history.stack.shift();
+    }
+    state.history.index = state.history.stack.length - 1;
+    updateHistoryButtons();
+  }
+
+  function resetElementDirectLabel(targetEl) {
+    if (!targetEl) return;
+    if (state.originalWidgetText.has(targetEl)) {
+      setTargetElementText(targetEl, state.originalWidgetText.get(targetEl));
+    }
+    const orig = state.originalLabelStyles.get(targetEl);
+    if (orig) {
+      targetEl.style.color = orig.color;
+      targetEl.style.fontSize = orig.fontSize;
+      targetEl.style.fontWeight = orig.fontWeight;
+      targetEl.style.fontStyle = orig.fontStyle;
+      targetEl.style.textDecoration = orig.textDecoration;
+      targetEl.style.lineHeight = orig.lineHeight;
+      targetEl.style.textAlign = orig.textAlign;
+      targetEl.style.textAlignLast = orig.textAlignLast;
+      targetEl.style.display = orig.display;
+      targetEl.style.flexDirection = orig.flexDirection;
+      targetEl.style.justifyContent = orig.justifyContent;
+      targetEl.style.alignItems = orig.alignItems;
+      targetEl.style.overflow = orig.overflow;
+      targetEl.style.whiteSpace = orig.whiteSpace;
+      targetEl.style.wordBreak = orig.wordBreak;
+      targetEl.style.textShadow = orig.textShadow;
+      targetEl.style.filter = orig.filter;
+      if (orig.gradBg) targetEl.style.setProperty('--px-label-grad-bg', orig.gradBg);
+      else targetEl.style.removeProperty('--px-label-grad-bg');
+      targetEl.classList.toggle('px-label-gradient', Boolean(orig.hadGradClass));
+    }
+    state.widgetLabelStates.delete(targetEl);
+  }
+
+  function restoreOriginalChildrenOrders(root) {
+    if (!root) return;
+    const origKids = state.origChildrenOrder.get(root);
+    if (origKids && origKids.length > 0) {
+      const overlays = Array.from(root.children).filter(c => isInternalOverlayElement(c));
+      origKids.forEach(child => {
+        if (child && child !== root && !child.contains(root)) {
+          root.appendChild(child);
+        }
+      });
+      overlays.forEach(ov => {
+        if (ov && ov.parentElement === root) root.appendChild(ov);
+      });
+    }
+    Array.from(root.children).forEach(child => {
+      if (!isInternalOverlayElement(child)) restoreOriginalChildrenOrders(child);
+    });
+  }
+
+  function applyFullEditsSnapshot(targetEdits, preferredSelectedPath = '') {
+    const canvas = document.getElementById('game-canvas');
+    if (!canvas) return;
+    state.history.isRestoring = true;
+    try {
+      state.anchorPresetOpen = false;
+      state.transformMenuOpen = false;
+      state.labelMenuOpen = false;
+      state.imageMenuOpen = false;
+      state.buttonMenuOpen = false;
+
+      // 1. Remove all live clones and unregister their paths
+      Array.from(canvas.querySelectorAll('[data-ui-clone-id]')).forEach(cloneNode => {
+        unregisterCloneTreePaths(cloneNode);
+        cloneNode.remove();
+      });
+
+      // 2. Un-hide all soft-deleted original widgets
+      canvas.querySelectorAll('[data-ui-deleted="1"]').forEach(el => {
+        el.removeAttribute('data-ui-deleted');
+      });
+
+      // 3. Restore original DOM hierarchy (re-attaching deleted/moved/wrapped originals)
+      restoreOriginalChildrenOrders(canvas);
+
+      // 4. Remove workbench-created structure nodes and unregister their paths
+      Array.from(canvas.querySelectorAll('[data-wb-created]')).forEach(createdNode => {
+        unregisterCloneTreePaths(createdNode);
+        createdNode.remove();
+      });
+      state.appliedStructureOpsCount = 0;
+      state.orderEditsApplied = false;
+
+      // 5. Reset all touched original widgets back to their pristine DOM state
+      const dummyEdits = {
+        textEdits: {},
+        spriteEdits: {},
+        transformEdits: {},
+        tintEdits: {},
+        labelEdits: {},
+        imageEdits: {},
+        orderEdits: {},
+        nameEdits: {},
+        structureOps: [],
+      };
+      state.pathToOrigEl.forEach(el => {
+        if (!el || !canvas.contains(el)) return;
+        if (state.origCraftlandNames.has(el)) {
+          const origName = state.origCraftlandNames.get(el);
+          if (origName === null || origName === undefined) {
+            el.removeAttribute('data-craftland-name');
+          } else {
+            el.setAttribute('data-craftland-name', origName);
+          }
+        }
+        if (state.originalWidgetAttrs.has(el) || state.originalImageStyles.has(el) || state.widgetImageStates.has(el)) {
+          const hostBtn = el.closest ? el.closest('button, .px-btn') : null;
+          resetSingleElementImage(el, dummyEdits, hostBtn && getButtonSpriteTargetEl(hostBtn) === el ? hostBtn : null);
+        }
+        if (state.originalWidgetAttrs.has(el) || state.widgetTransforms.has(el) || state.pendingSavedTransforms.has(el)) {
+          resetSingleElementTransform(el, dummyEdits);
+        }
+        if (state.originalWidgetText.has(el) || state.originalLabelStyles.has(el) || state.widgetLabelStates.has(el)) {
+          resetElementDirectLabel(el);
+        }
+      });
+
+      // 6. Save and re-apply target snapshot
+      saveUiEdits(deepCloneJson(targetEdits));
+      applySavedUiEdits();
+
+      // 6. Restore selection cleanly
+      let nextSel = preferredSelectedPath ? resolveElementByCanvasPath(preferredSelectedPath) : null;
+      if (!nextSel || !canvas.contains(nextSel) || nextSel.getAttribute('data-ui-deleted') === '1') {
+        nextSel =
+          state.selectedEl && canvas.contains(state.selectedEl) && state.selectedEl.getAttribute('data-ui-deleted') !== '1'
+            ? state.selectedEl
+            : null;
+      }
+      if (state.selectedEl && state.selectedEl !== nextSel) {
+        state.selectedEl.classList.remove('px-selected-element');
+      }
+      state.selectedEl = nextSel;
+      if (nextSel) {
+        nextSel.classList.add('px-selected-element');
+      }
+
+      renderManifestTable();
+      renderResourcesDockGrid();
+      renderHierarchyTree();
+      renderInspector();
+      renderTransformGizmo();
+      persistUiEditsToDisk();
+    } finally {
+      state.history.isRestoring = false;
+    }
+  }
+
+  function undoUiEdit() {
+    if (state.history.index <= 0) {
+      showWorkbenchToast('Nothing to undo');
+      return false;
+    }
+    const nextIdx = state.history.index - 1;
+    const entry = state.history.stack[nextIdx];
+    if (!entry) return false;
+    state.history.index = nextIdx;
+    applyFullEditsSnapshot(entry.edits, entry.selectedPath);
+    updateHistoryButtons();
+    showWorkbenchToast(`Undo (${nextIdx + 1}/${state.history.stack.length})`);
+    return true;
+  }
+
+  function redoUiEdit() {
+    if (state.history.index < 0 || state.history.index >= state.history.stack.length - 1) {
+      showWorkbenchToast('Nothing to redo');
+      return false;
+    }
+    const nextIdx = state.history.index + 1;
+    const entry = state.history.stack[nextIdx];
+    if (!entry) return false;
+    state.history.index = nextIdx;
+    applyFullEditsSnapshot(entry.edits, entry.selectedPath);
+    updateHistoryButtons();
+    showWorkbenchToast(`Redo (${nextIdx + 1}/${state.history.stack.length})`);
+    return true;
+  }
+
+  function canEditWidgetElement(el) {
+    const canvas = document.getElementById('game-canvas');
+    if (!canvas || !el || el === canvas || !canvas.contains(el)) return false;
+    if (isInternalOverlayElement(el)) return false;
+    if (el.hasAttribute('data-ui-view')) return false;
+    if (el.getAttribute('data-ui-deleted') === '1') return false;
+    return true;
+  }
+
+  function resolveRootSourcePath(pathKey, clonesList) {
+    let cur = String(pathKey || '');
+    const visited = new Set();
+    while (cur.startsWith('clone:') && !cur.includes('/') && !visited.has(cur)) {
+      visited.add(cur);
+      const cid = cur.slice('clone:'.length);
+      const spec = (clonesList || []).find(c => c && c.id === cid);
+      if (!spec || !spec.sourcePath) break;
+      cur = spec.sourcePath;
+    }
+    return cur;
+  }
+
+  function extractSubtreeEdits(edits, rootPath) {
+    const extracted = {};
+    const dotPrefix = `${rootPath}.`;
+    const slashPrefix = `${rootPath}/`;
+    EDIT_MAP_KEYS.forEach(mapKey => {
+      const srcMap = edits[mapKey] || {};
+      const bucket = {};
+      Object.entries(srcMap).forEach(([k, v]) => {
+        if (k === rootPath) {
+          bucket[''] = deepCloneJson(v);
+        } else if (k.startsWith(slashPrefix)) {
+          bucket[k.slice(slashPrefix.length)] = deepCloneJson(v);
+        } else if (k.startsWith(dotPrefix)) {
+          bucket[k.slice(dotPrefix.length)] = deepCloneJson(v);
+        }
+      });
+      if (Object.keys(bucket).length > 0) {
+        extracted[mapKey] = bucket;
+      }
+    });
+    return extracted;
+  }
+
+  function copySelectedWidget(options = {}) {
+    const el = state.selectedEl;
+    if (!canEditWidgetElement(el)) {
+      if (!options.silentToast) showWorkbenchToast('Select a widget to copy');
+      return false;
+    }
+    const canvas = document.getElementById('game-canvas');
+    const sourcePath = getElementCanvasPath(el);
+    if (!sourcePath) return false;
+    const parentEl = el.parentElement;
+    const parentPath = parentEl === canvas ? '__canvas__' : getElementCanvasPath(parentEl);
+    if (!parentPath) return false;
+
+    const edits = loadUiEdits();
+    const rootSourcePath = resolveRootSourcePath(sourcePath, edits.clones);
+    const copiedEdits = extractSubtreeEdits(edits, sourcePath);
+    const cs = global.getComputedStyle ? global.getComputedStyle(el) : null;
+    const isAbs = Boolean(
+      (edits.transformEdits && edits.transformEdits[sourcePath]) ||
+        (cs && (cs.position === 'absolute' || cs.position === 'fixed'))
+    );
+    const baseTf = isAbs ? deepCloneJson(getWidgetTransformState(el)) : null;
+
+    state.clipboard = {
+      sourcePath,
+      rootSourcePath,
+      parentPath,
+      isAbs,
+      baseTf,
+      copiedEdits,
+      pasteCount: 0,
+      label: describeTreeLabel(el),
+    };
+    if (!options.silentToast) {
+      showWorkbenchToast(`Copied "${state.clipboard.label}"`);
+    }
+    return true;
+  }
+
+  function generateNextCloneId(existingClones) {
+    const used = new Set((existingClones || []).map(c => c && c.id));
+    let id = '';
+    do {
+      state.cloneCounter += 1;
+      id = `clone_${state.cloneCounter}`;
+    } while (used.has(id));
+    return id;
+  }
+
+  function pasteClipboardWidget() {
+    const clip = state.clipboard;
+    const canvas = document.getElementById('game-canvas');
+    if (!clip || !canvas) {
+      showWorkbenchToast('Clipboard is empty');
+      return null;
+    }
+    const edits = loadUiEdits();
+    const sourcePathForClone = resolveElementByCanvasPath(clip.rootSourcePath)
+      ? clip.rootSourcePath
+      : clip.sourcePath;
+    if (!resolveElementByCanvasPath(sourcePathForClone)) {
+      showWorkbenchToast('Copied widget source no longer exists');
+      return null;
+    }
+
+    // Choose target parent & insertion sibling
+    let targetParentPath = clip.parentPath;
+    let insertAfterPath = '';
+    const sel = state.selectedEl;
+    if (sel && canvas.contains(sel) && sel !== canvas && sel.getAttribute('data-ui-deleted') !== '1') {
+      if (sel.hasAttribute('data-ui-view')) {
+        targetParentPath = getElementCanvasPath(sel);
+      } else if (sel.parentElement && canvas.contains(sel.parentElement)) {
+        targetParentPath = sel.parentElement === canvas ? '__canvas__' : getElementCanvasPath(sel.parentElement);
+        insertAfterPath = getElementCanvasPath(sel);
+      }
+    } else if (resolveElementByCanvasPath(clip.sourcePath)) {
+      insertAfterPath = clip.sourcePath;
+    }
+
+    const parentEl = targetParentPath === '__canvas__' ? canvas : resolveElementByCanvasPath(targetParentPath);
+    if (!parentEl || !canvas.contains(parentEl)) {
+      showWorkbenchToast('Cannot paste into target container');
+      return null;
+    }
+
+    const cloneId = generateNextCloneId(edits.clones);
+    const clonePath = `clone:${cloneId}`;
+    clip.pasteCount += 1;
+
+    const spec = {
+      id: cloneId,
+      sourcePath: sourcePathForClone,
+      parentPath: targetParentPath,
+      ...(insertAfterPath ? { insertAfterPath } : {}),
+    };
+    edits.clones.push(spec);
+
+    // Copy any captured edits onto the new clone & its descendants
+    EDIT_MAP_KEYS.forEach(mapKey => {
+      const bucket = clip.copiedEdits && clip.copiedEdits[mapKey];
+      if (!bucket) return;
+      Object.entries(bucket).forEach(([relKey, val]) => {
+        const destKey = relKey ? `${clonePath}/${relKey}` : clonePath;
+        edits[mapKey][destKey] = deepCloneJson(val);
+      });
+    });
+
+    // Offset absolutely-positioned widgets by +20px per paste so they don't overlap invisibly
+    if (clip.isAbs && clip.baseTf) {
+      const offset = 20 * clip.pasteCount;
+      const pastedTf = deepCloneJson(clip.baseTf);
+      pastedTf.posX = roundTfNum((Number(pastedTf.posX) || 0) + offset, 1);
+      pastedTf.posY = roundTfNum((Number(pastedTf.posY) || 0) + offset, 1);
+      edits.transformEdits[clonePath] = {
+        posX: pastedTf.posX,
+        posY: pastedTf.posY,
+        width: roundTfNum(Math.max(1, Number(pastedTf.width) || 100), 1),
+        height: roundTfNum(Math.max(1, Number(pastedTf.height) || 40), 1),
+        anchorMin: Array.isArray(pastedTf.anchorMin) ? pastedTf.anchorMin.map(v => roundTfNum(v, 3)) : [0.5, 0.5],
+        anchorMax: Array.isArray(pastedTf.anchorMax) ? pastedTf.anchorMax.map(v => roundTfNum(v, 3)) : [0.5, 0.5],
+        pivot: Array.isArray(pastedTf.pivot) ? pastedTf.pivot.map(v => roundTfNum(v, 3)) : [0.5, 0.5],
+        rotate: roundTfNum(Number(pastedTf.rotate) || 0, 1),
+        lockAspect: Boolean(pastedTf.lockAspect),
+        aspectRatio: roundTfNum(Math.max(0.0001, Number(pastedTf.aspectRatio) || 1), 4),
+      };
+    }
+
+    saveUiEdits(edits);
+    applySavedUiEdits();
+
+    const pastedEl = resolveElementByCanvasPath(clonePath);
+    if (pastedEl) {
+      selectElement(pastedEl);
+    } else {
+      renderHierarchyTree();
+      renderInspector();
+      renderTransformGizmo();
+    }
+    renderManifestTable();
+    renderResourcesDockGrid();
+    persistUiEditsToDisk();
+    showWorkbenchToast(`Pasted "${clip.label}"`);
+    return pastedEl;
+  }
+
+  function deleteWidgetElement(el, options = {}) {
+    if (!canEditWidgetElement(el)) {
+      if (!options.silentToast) showWorkbenchToast('Select a widget to delete');
+      return false;
+    }
+    const pathKey = getElementCanvasPath(el);
+    if (!pathKey) return false;
+    const label = describeTreeLabel(el);
+    const edits = loadUiEdits();
+
+    if (el.hasAttribute('data-ui-clone-id')) {
+      const cloneId = el.getAttribute('data-ui-clone-id');
+      const prefix = `clone:${cloneId}`;
+      edits.clones = (edits.clones || []).filter(c => c && c.id !== cloneId);
+      EDIT_MAP_KEYS.forEach(mapKey => {
+        Object.keys(edits[mapKey] || {}).forEach(k => {
+          if (k === prefix || k.startsWith(`${prefix}/`)) {
+            delete edits[mapKey][k];
+          }
+        });
+      });
+      edits.deletedPaths = (edits.deletedPaths || []).filter(p => p !== prefix && !p.startsWith(`${prefix}/`));
+      unregisterCloneTreePaths(el);
+      el.remove();
+    } else {
+      if (!edits.deletedPaths.includes(pathKey)) {
+        edits.deletedPaths.push(pathKey);
+      }
+      el.setAttribute('data-ui-deleted', '1');
+    }
+
+    if (state.selectedEl && (state.selectedEl === el || el.contains(state.selectedEl))) {
+      state.selectedEl.classList.remove('px-selected-element');
+      state.selectedEl = null;
+    }
+
+    saveUiEdits(edits);
+    renderManifestTable();
+    renderResourcesDockGrid();
+    renderHierarchyTree();
+    renderInspector();
+    renderTransformGizmo();
+    persistUiEditsToDisk();
+    if (!options.silentToast) {
+      showWorkbenchToast(`Deleted "${label}"`);
+    }
+    return true;
+  }
+
+  function cutSelectedWidget() {
+    const el = state.selectedEl;
+    if (!canEditWidgetElement(el)) {
+      showWorkbenchToast('Select a widget to cut');
+      return false;
+    }
+    const label = describeTreeLabel(el);
+    if (!copySelectedWidget({ silentToast: true })) return false;
+    if (!deleteWidgetElement(el, { silentToast: true })) return false;
+    showWorkbenchToast(`Cut "${label}"`);
+    return true;
   }
 
   function parseSlice9Attr(raw) {
@@ -6302,6 +6945,22 @@
 
     // Inject mobile HUD Designer Tools (Craftland Canvas Resolution, Safe Zones, Focus Zone, L10n Stress, Custom Backdrop, HUD Budget, Export .ui)
     const controlsBar = document.querySelector('.workbench-controls');
+    if (controlsBar && !controlsBar.querySelector('[data-wb-undo]')) {
+      const historyGroup = document.createElement('div');
+      historyGroup.className = 'wb-group wb-history-group';
+      historyGroup.innerHTML = `
+        <button type="button" class="wb-btn is-disabled" data-wb-undo disabled title="Undo (Ctrl+Z)">↶</button>
+        <button type="button" class="wb-btn is-disabled" data-wb-redo disabled title="Redo (Ctrl+Y / Ctrl+Shift+Z)">↷</button>
+      `;
+      const activeModeGroup = modeSelect ? modeSelect.closest('.wb-group') : null;
+      if (activeModeGroup && activeModeGroup.parentElement === controlsBar && activeModeGroup.nextSibling) {
+        controlsBar.insertBefore(historyGroup, activeModeGroup.nextSibling);
+      } else {
+        controlsBar.appendChild(historyGroup);
+      }
+      historyGroup.querySelector('[data-wb-undo]')?.addEventListener('click', () => undoUiEdit());
+      historyGroup.querySelector('[data-wb-redo]')?.addEventListener('click', () => redoUiEdit());
+    }
     if (controlsBar && !controlsBar.querySelector('[data-wb-focus-zone]')) {
       const resOptionsHtml = Object.entries(CANVAS_PRESETS)
         .map(([k, p]) => `<option value="${k}">${p.label}</option>`)
@@ -6718,6 +7377,9 @@
       const children = Array.from(node.children);
       let siblingIdx = 0;
       for (const child of children) {
+        if (child.getAttribute && child.getAttribute('data-ui-deleted') === '1') {
+          continue;
+        }
         if (!isTreeElement(child)) {
           collect(child, depth, insideCollapsed);
           continue;
@@ -7273,7 +7935,7 @@
   }
 
   function selectElement(el) {
-    if (!el || !document.body.contains(el)) return;
+    if (!el || !document.body.contains(el) || (el.getAttribute && el.getAttribute('data-ui-deleted') === '1')) return;
 
     if (state.selectedEl && state.selectedEl !== el) {
       state.selectedEl.classList.remove('px-selected-element');
@@ -9405,14 +10067,62 @@
 
     document.addEventListener('keydown', evt => {
       const active = document.activeElement;
-      const tag = active && active.tagName ? active.tagName.toUpperCase() : '';
-      const isTyping =
-        tag === 'INPUT' ||
-        tag === 'TEXTAREA' ||
-        tag === 'SELECT' ||
-        Boolean(active && active.isContentEditable) ||
-        Boolean(state.inlineEdit) ||
-        Boolean(state.renamingEl);
+      const target = evt.target;
+      const activeTag = active && active.tagName ? active.tagName.toUpperCase() : '';
+      const targetTag = target && target.tagName ? target.tagName.toUpperCase() : '';
+      const isTyping = Boolean(
+        activeTag === 'INPUT' ||
+          activeTag === 'TEXTAREA' ||
+          activeTag === 'SELECT' ||
+          targetTag === 'INPUT' ||
+          targetTag === 'TEXTAREA' ||
+          targetTag === 'SELECT' ||
+          (active && active.isContentEditable) ||
+          (target && (target.isContentEditable || (target.closest && target.closest('[contenteditable="true"]')))) ||
+          state.inlineEdit ||
+          state.renamingEl
+      );
+      const modalOpen = Boolean(
+        document.querySelector('#wb-sprite-picker-modal.is-open, #wb-export-modal.is-open')
+      );
+      const modKey = evt.ctrlKey || evt.metaKey;
+      const lowerKey = String(evt.key || '').toLowerCase();
+
+      if (isEditMode() && !isCleanMode() && !isTyping && !modalOpen && modKey && !evt.altKey) {
+        if (lowerKey === 'z' && !evt.shiftKey) {
+          evt.preventDefault();
+          undoUiEdit();
+          return;
+        }
+        if (lowerKey === 'y' || (lowerKey === 'z' && evt.shiftKey)) {
+          evt.preventDefault();
+          redoUiEdit();
+          return;
+        }
+        if (lowerKey === 'c' && !evt.shiftKey) {
+          const selText = global.getSelection ? String(global.getSelection() || '').trim() : '';
+          if (!selText && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
+            evt.preventDefault();
+            copySelectedWidget();
+            return;
+          }
+        }
+        if (lowerKey === 'v' && !evt.shiftKey) {
+          if (state.clipboard) {
+            evt.preventDefault();
+            pasteClipboardWidget();
+            return;
+          }
+        }
+        if (lowerKey === 'x' && !evt.shiftKey) {
+          const selText = global.getSelection ? String(global.getSelection() || '').trim() : '';
+          if (!selText && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
+            evt.preventDefault();
+            cutSelectedWidget();
+            return;
+          }
+        }
+      }
 
       if (evt.key === 'Escape') {
         const modal = document.getElementById('wb-sprite-picker-modal');
@@ -9465,11 +10175,16 @@
         isEditMode() &&
         !isCleanMode() &&
         state.selectedEl &&
-        !isTyping
+        !isTyping &&
+        !modalOpen
       ) {
         evt.preventDefault();
         closeEntityContextMenu();
-        deleteEntity(state.selectedEl);
+        if (state.selectedEl.hasAttribute('data-ui-clone-id')) {
+          deleteWidgetElement(state.selectedEl);
+        } else {
+          deleteEntity(state.selectedEl);
+        }
       } else if (evt.key === 'Enter' && evt.target && evt.target.hasAttribute('data-cl-sprite-input')) {
         evt.preventDefault();
         evt.target.blur();
@@ -11051,6 +11766,7 @@
         renderResourcesDockGrid();
       }
       renderTransformGizmo();
+      recordHistorySnapshot(true);
     }, 0);
 
     const resParam = params.get('res');
@@ -11143,6 +11859,15 @@
     renameEntity,
     applyExternalUiEdits,
     hasAppliedUiEdits: () => Boolean(state.uiEditsAppliedOnce),
+    undo: undoUiEdit,
+    redo: redoUiEdit,
+    copySelectedWidget,
+    pasteClipboardWidget,
+    cutSelectedWidget,
+    deleteSelectedWidget: () =>
+      state.selectedEl && state.selectedEl.hasAttribute('data-ui-clone-id')
+        ? deleteWidgetElement(state.selectedEl)
+        : deleteEntity(state.selectedEl),
   };
 
   if (document.readyState === 'loading') {
