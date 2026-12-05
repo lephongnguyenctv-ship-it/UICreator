@@ -223,6 +223,7 @@ async function main() {
           if (
             el.id === '__verify_annotations__' ||
             el.id === '__px_transform_gizmo__' ||
+            el.id === '__px_hover_highlight__' ||
             el.id === '__px_focus_zone__' ||
             el.id === '__px_safe_zones__'
           ) {

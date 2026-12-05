@@ -224,6 +224,7 @@ async function auditCurrentState(page, stateName, auditOpts = {}) {
         el &&
           (el.id === '__verify_annotations__' ||
             el.id === '__px_transform_gizmo__' ||
+            el.id === '__px_hover_highlight__' ||
             el.id === '__px_focus_zone__' ||
             el.id === '__px_safe_zones__' ||
             el.classList.contains('px-tint-overlay'))

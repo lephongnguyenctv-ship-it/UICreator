@@ -1294,6 +1294,33 @@ body.is-tf-scrubbing * {
   box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
 }
 
+/* Canvas Hover Highlight Overlay (Edit UI Mode Only) */
+#__px_hover_highlight__ {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 790;
+  display: none;
+}
+
+body.mode-edit:not(.clean-mode) #__px_hover_highlight__.is-active {
+  display: block;
+}
+
+body.mode-interactive #__px_hover_highlight__,
+body.mode-wireframe #__px_hover_highlight__,
+body.clean-mode #__px_hover_highlight__ {
+  display: none !important;
+}
+
+.px-hover-box {
+  position: absolute;
+  border: 1.5px solid rgba(56, 189, 248, 0.92);
+  background: transparent;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
 /* Canvas Transform Gizmo Overlay (Edit UI Mode Only) */
 #__px_transform_gizmo__ {
   position: absolute;

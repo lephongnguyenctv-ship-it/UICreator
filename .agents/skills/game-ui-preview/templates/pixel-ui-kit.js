@@ -24,6 +24,9 @@
   const state = {
     selectedEl: null,
     selectedGizmoGeom: null,
+    hoveredEl: null,
+    hoverSource: null,
+    hoverSuppressed: false,
     selectedResourceSliceId: null,
     inspectorMode: 'widget', // 'widget' | 'resource'
     activeEditorSliceAttr: 'data-slice-id',
@@ -288,6 +291,7 @@
       el &&
         (el.id === '__verify_annotations__' ||
           el.id === '__px_transform_gizmo__' ||
+          el.id === '__px_hover_highlight__' ||
           el.id === '__px_focus_zone__' ||
           el.id === '__px_safe_zones__' ||
           (el.classList &&
@@ -1392,6 +1396,150 @@
     }
     state.widgetTransforms.delete(el);
     state.pendingSavedTransforms.delete(el);
+  }
+
+  function ensureHoverHighlightLayer() {
+    const canvas = document.getElementById('game-canvas');
+    if (!canvas || isCleanMode()) return null;
+    let layer = document.getElementById('__px_hover_highlight__');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = '__px_hover_highlight__';
+      layer.setAttribute('aria-hidden', 'true');
+      layer.innerHTML = '<div class="px-hover-box"></div>';
+      canvas.appendChild(layer);
+    }
+    return layer;
+  }
+
+  function computeHoverBoxGeometry(el, canvas) {
+    if (!el || !canvas) return null;
+    const cRect = canvas.getBoundingClientRect();
+    const zoom = getCanvasZoomFactor();
+    if (!zoom || cRect.width <= 0 || cRect.height <= 0) return null;
+
+    if (state.widgetTransforms.has(el)) {
+      const tf = state.widgetTransforms.get(el);
+      if (tf && Math.abs(tf.rotate || 0) > 0.01) {
+        const parent = getTransformParent(el);
+        const pRect = parent ? parent.getBoundingClientRect() : null;
+        if (pRect && pRect.width > 0 && pRect.height > 0) {
+          const parentLeft = (pRect.left - cRect.left) / zoom;
+          const parentTop = (pRect.top - cRect.top) / zoom;
+          const parentW = pRect.width / zoom;
+          const parentH = pRect.height / zoom;
+          const [aMinX, aMinY] = tf.anchorMin;
+          const [aMaxX, aMaxY] = tf.anchorMax;
+          const [pivX, pivY] = tf.pivot;
+          const anchorPxX = ((aMinX + aMaxX) / 2) * parentW;
+          const anchorPxY = ((aMinY + aMaxY) / 2) * parentH;
+          const boxLeft = parentLeft + anchorPxX + tf.posX - pivX * tf.width;
+          const boxTop = parentTop + (parentH - (anchorPxY + tf.posY)) - (1 - pivY) * tf.height;
+          return {
+            left: boxLeft,
+            top: boxTop,
+            width: Math.max(1, tf.width),
+            height: Math.max(1, tf.height),
+            originX: roundTfNum(pivX * 100, 2),
+            originY: roundTfNum((1 - pivY) * 100, 2),
+            rotate: roundTfNum(tf.rotate || 0, 2),
+          };
+        }
+      }
+    }
+
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return null;
+    const rotDeg = parseFloat(el.style && el.style.rotate ? el.style.rotate : '0') || 0;
+    if (Math.abs(rotDeg) > 0.01 && el.offsetWidth > 0 && el.offsetHeight > 0) {
+      const cx = (r.left + r.width / 2 - cRect.left) / zoom;
+      const cy = (r.top + r.height / 2 - cRect.top) / zoom;
+      return {
+        left: cx - el.offsetWidth / 2,
+        top: cy - el.offsetHeight / 2,
+        width: el.offsetWidth,
+        height: el.offsetHeight,
+        originX: 50,
+        originY: 50,
+        rotate: roundTfNum(rotDeg, 2),
+      };
+    }
+
+    return {
+      left: (r.left - cRect.left) / zoom,
+      top: (r.top - cRect.top) / zoom,
+      width: r.width / zoom,
+      height: r.height / zoom,
+      originX: 50,
+      originY: 50,
+      rotate: 0,
+    };
+  }
+
+  function renderHoverHighlight() {
+    const canvas = document.getElementById('game-canvas');
+    const layer =
+      document.getElementById('__px_hover_highlight__') ||
+      (isEditMode() && !isCleanMode() ? ensureHoverHighlightLayer() : null);
+    if (!canvas || !layer) return;
+
+    const el = state.hoveredEl;
+    if (
+      isCleanMode() ||
+      !isEditMode() ||
+      state.hoverSuppressed ||
+      Boolean(state.inlineEdit) ||
+      !el ||
+      !document.body.contains(el) ||
+      !canvas.contains(el) ||
+      (el === state.selectedEl && state.inspectorMode === 'widget')
+    ) {
+      layer.classList.remove('is-active');
+      return;
+    }
+
+    const geom = computeHoverBoxGeometry(el, canvas);
+    if (!geom) {
+      layer.classList.remove('is-active');
+      return;
+    }
+
+    let box = layer.firstElementChild;
+    if (!box || !box.classList.contains('px-hover-box')) {
+      layer.innerHTML = '<div class="px-hover-box"></div>';
+      box = layer.firstElementChild;
+    }
+
+    box.style.left = `${roundTfNum(geom.left, 1)}px`;
+    box.style.top = `${roundTfNum(geom.top, 1)}px`;
+    box.style.width = `${Math.max(1, roundTfNum(geom.width, 1))}px`;
+    box.style.height = `${Math.max(1, roundTfNum(geom.height, 1))}px`;
+    box.style.transformOrigin = `${geom.originX}% ${geom.originY}%`;
+    box.style.rotate = geom.rotate ? `${geom.rotate}deg` : '0deg';
+    layer.classList.add('is-active');
+  }
+
+  function setHoveredElement(el, source) {
+    const nextEl = el || null;
+    const nextSource = nextEl ? source || null : null;
+    if (state.hoveredEl === nextEl && state.hoverSource === nextSource) {
+      renderHoverHighlight();
+      return;
+    }
+    state.hoveredEl = nextEl;
+    state.hoverSource = nextSource;
+    renderHoverHighlight();
+  }
+
+  function clearHoverHighlight() {
+    if (!state.hoveredEl && !state.hoverSource) {
+      const layer = document.getElementById('__px_hover_highlight__');
+      if (layer) layer.classList.remove('is-active');
+      return;
+    }
+    state.hoveredEl = null;
+    state.hoverSource = null;
+    renderHoverHighlight();
   }
 
   function ensureTransformGizmoLayer() {
@@ -3183,6 +3331,7 @@
     renderHierarchyTree();
     renderInspector();
     renderTransformGizmo();
+    renderHoverHighlight();
     return persistUiEditsToDisk();
   }
 
@@ -3728,21 +3877,25 @@
     if (!isClean) {
       setStudioPanels(isEdit);
       if (isEdit) {
+        ensureHoverHighlightLayer();
         ensureTransformGizmoLayer();
         setBottomDock(true, 'resources');
         renderHierarchyTree();
         renderResourcesDockGrid();
         renderInspector();
       } else if (isWireframe) {
+        clearHoverHighlight();
         state.anchorPresetOpen = false;
         state.transformMenuOpen = false;
         setBottomDock(true, 'behavior');
       } else {
+        clearHoverHighlight();
         state.anchorPresetOpen = false;
         state.transformMenuOpen = false;
         setBottomDock(false);
       }
       renderTransformGizmo();
+      renderHoverHighlight();
     }
 
     const hubLink = document.querySelector('[data-wb-hub-link]');
@@ -3786,6 +3939,7 @@
     });
 
     flushPendingTransforms();
+    clearHoverHighlight();
     renderHierarchyTree();
     renderTransformGizmo();
     updateHudBudgetBadge();
@@ -3886,6 +4040,7 @@
     }
     canvas.classList.toggle('is-canvas-downscaled', isNonIntegerOrDownscaled);
     renderTransformGizmo();
+    if (state.hoveredEl) renderHoverHighlight();
     return zoom;
   }
 
@@ -4477,6 +4632,7 @@
     renderHierarchyTree();
     renderInspector();
     renderTransformGizmo();
+    renderHoverHighlight();
 
     if (options.scrollIntoView) {
       const card = document.querySelector(`#wb-resources-grid .wb-res-card[data-res-pick="${sliceId}"]`);
@@ -5664,6 +5820,7 @@
     renderHierarchyTree();
     renderInspector();
     renderTransformGizmo();
+    renderHoverHighlight();
 
     const selectedRow = document.querySelector('#wb-hierarchy-tree .wb-tree-node.is-selected');
     if (selectedRow && typeof selectedRow.scrollIntoView === 'function') {
@@ -5691,9 +5848,39 @@
           return;
         }
         state.dragTreeIdx = idx;
+        state.hoverSuppressed = true;
+        clearHoverHighlight();
         if (evt.dataTransfer) {
           evt.dataTransfer.effectAllowed = 'move';
           evt.dataTransfer.setData('text/plain', String(idx));
+        }
+      });
+      treeRoot.addEventListener('mousemove', evt => {
+        if (
+          !isEditMode() ||
+          isCleanMode() ||
+          state.hoverSuppressed ||
+          tfDrag ||
+          tfScrub ||
+          clScrub ||
+          state.inlineEdit ||
+          state.dragTreeIdx !== null
+        ) {
+          if (state.hoverSource === 'tree') clearHoverHighlight();
+          return;
+        }
+        const row = evt.target && evt.target.closest ? evt.target.closest('[data-tree-idx]') : null;
+        if (!row) {
+          if (state.hoverSource === 'tree') clearHoverHighlight();
+          return;
+        }
+        const idx = parseInt(row.getAttribute('data-tree-idx'), 10);
+        const item = state.hierarchyItems[idx];
+        setHoveredElement(item ? item.el : null, 'tree');
+      });
+      treeRoot.addEventListener('mouseleave', () => {
+        if (state.hoverSource === 'tree') {
+          clearHoverHighlight();
         }
       });
       treeRoot.addEventListener('dragover', evt => {
@@ -5717,6 +5904,7 @@
       });
       treeRoot.addEventListener('dragend', () => {
         state.dragTreeIdx = null;
+        state.hoverSuppressed = false;
         clearDragClasses();
       });
       treeRoot.addEventListener('drop', evt => {
@@ -5724,6 +5912,7 @@
         const row = evt.target && evt.target.closest ? evt.target.closest('[data-tree-idx]') : null;
         const srcItem = state.hierarchyItems[state.dragTreeIdx];
         state.dragTreeIdx = null;
+        state.hoverSuppressed = false;
         clearDragClasses();
         if (!row || !srcItem) return;
         const targetIdx = parseInt(row.getAttribute('data-tree-idx'), 10);
@@ -5746,7 +5935,7 @@
       if (!el || el.nodeType !== 1 || !canvas || !canvas.contains(el) || isCanvasViewRoot(el) || isInternalOverlayElement(el)) {
         return false;
       }
-      if (el.closest('#__verify_annotations__, #__px_transform_gizmo__, #__px_focus_zone__, #__px_safe_zones__')) {
+      if (el.closest('#__verify_annotations__, #__px_transform_gizmo__, #__px_hover_highlight__, #__px_focus_zone__, #__px_safe_zones__')) {
         return false;
       }
       if (el.classList.contains('px-cl-text-inner')) {
@@ -5811,7 +6000,7 @@
         typeof target.closest !== 'function' ||
         !canvas ||
         !canvas.contains(target) ||
-        target.closest('#__verify_annotations__, #__px_transform_gizmo__, #__px_focus_zone__, #__px_safe_zones__')
+        target.closest('#__verify_annotations__, #__px_transform_gizmo__, #__px_hover_highlight__, #__px_focus_zone__, #__px_safe_zones__')
       ) {
         return null;
       }
@@ -5941,6 +6130,7 @@
         }
         const inspInput = document.getElementById('wb-insp-text-input');
         if (inspInput) inspInput.value = nextText;
+        renderHoverHighlight();
 
         const saveResultPromise = applyWidgetTextEdit(ownerEl, nextText, Boolean(commit));
         if (commit && saveResultPromise && typeof saveResultPromise.then === 'function') {
@@ -5979,6 +6169,7 @@
       };
 
       state.inlineEdit = { ownerEl, targetEl, prevText, finish };
+      clearHoverHighlight();
       targetEl.addEventListener('input', onInlineInput);
       targetEl.addEventListener('keydown', onInlineKeyDown);
       targetEl.addEventListener('blur', onInlineBlur);
@@ -6007,6 +6198,25 @@
     const SAME_SPOT_PX = 6;
 
     if (canvas) {
+      canvas.addEventListener('mousemove', evt => {
+        if (!isEditMode() || isCleanMode()) {
+          clearHoverHighlight();
+          return;
+        }
+        if (state.hoverSuppressed || tfDrag || tfScrub || clScrub || state.inlineEdit) {
+          clearHoverHighlight();
+          return;
+        }
+        const pickable = pickStudioElement(evt.target, evt.clientX, evt.clientY);
+        setHoveredElement(pickable, 'canvas');
+      });
+
+      canvas.addEventListener('mouseleave', () => {
+        if (state.hoverSource === 'canvas') {
+          clearHoverHighlight();
+        }
+      });
+
       canvas.addEventListener(
         'click',
         evt => {
@@ -7574,6 +7784,8 @@
             ? (Array.isArray(bundle.lbl.shadowOffset) ? bundle.lbl.shadowOffset[0] : 1)
             : (Array.isArray(bundle.lbl.shadowOffset) ? bundle.lbl.shadowOffset[1] : 1);
           evt.preventDefault();
+          state.hoverSuppressed = true;
+          clearHoverHighlight();
           document.body.classList.add('is-tf-scrubbing');
           if (scrubWrap) scrubWrap.classList.add('is-scrubbing');
           clScrub = {
@@ -7598,6 +7810,8 @@
         const startVal = getTransformFieldNumericValue(tf, field);
         evt.preventDefault();
         suppressNextScrubClick = true;
+        state.hoverSuppressed = true;
+        clearHoverHighlight();
         document.body.classList.add('is-tf-scrubbing');
         if (scrubWrap) scrubWrap.classList.add('is-scrubbing');
         tfScrub = {
@@ -7619,6 +7833,8 @@
       if (resizeHandle && state.selectedEl) {
         evt.preventDefault();
         evt.stopPropagation();
+        state.hoverSuppressed = true;
+        clearHoverHighlight();
         const tf = getWidgetTransformState(state.selectedEl);
         tfDrag = {
           kind: 'resize',
@@ -7644,6 +7860,8 @@
       if (moveBar && state.selectedEl) {
         evt.preventDefault();
         evt.stopPropagation();
+        state.hoverSuppressed = true;
+        clearHoverHighlight();
         const tf = getWidgetTransformState(state.selectedEl);
         tfDrag = {
           kind: 'move',
@@ -7767,6 +7985,8 @@
         if (Math.hypot(rawDxScreen, rawDyScreen) <= 4) return;
         tfDrag.started = true;
         suppressNextCanvasClick = true;
+        state.hoverSuppressed = true;
+        clearHoverHighlight();
         if (state.selectedEl !== tfDrag.el) {
           selectElement(tfDrag.el);
           // Re-snapshot initial PosX/PosY in case selection did anything
@@ -7849,6 +8069,7 @@
       if (clScrub) {
         const endedCl = clScrub;
         clScrub = null;
+        state.hoverSuppressed = false;
         document.body.classList.remove('is-tf-scrubbing');
         if (endedCl.scrubWrap) endedCl.scrubWrap.classList.remove('is-scrubbing');
         const val = endedCl.inp ? parseFloat(endedCl.inp.value) : Math.round(endedCl.accumVal);
@@ -7861,6 +8082,7 @@
       if (tfScrub) {
         const endedScrub = tfScrub;
         tfScrub = null;
+        state.hoverSuppressed = false;
         document.body.classList.remove('is-tf-scrubbing');
         if (endedScrub.scrubWrap) endedScrub.scrubWrap.classList.remove('is-scrubbing');
         if (endedScrub.started) {
@@ -7882,9 +8104,13 @@
         return;
       }
 
-      if (!tfDrag) return;
+      if (!tfDrag) {
+        state.hoverSuppressed = false;
+        return;
+      }
       const ended = tfDrag;
       tfDrag = null;
+      state.hoverSuppressed = false;
       if (ended.started) {
         suppressNextCanvasClick = true;
         const tf = getWidgetTransformState(ended.el);
@@ -7901,6 +8127,11 @@
           suppressNextCanvasClick = false;
         }, 80);
       }
+    });
+
+    global.addEventListener('blur', () => {
+      state.hoverSuppressed = false;
+      clearHoverHighlight();
     });
 
     // Draggable green Unity-style 9-slice lines
