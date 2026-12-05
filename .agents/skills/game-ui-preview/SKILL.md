@@ -229,6 +229,12 @@ Once the user approves the Craftland preview (`data-ui-profile="craftland"`), co
      --snapshot
    ```
 
+### Replacing an Existing Craftland `.ui` (Preserve Bindings & Rewire)
+- In the Workbench **`Export .ui`** modal, imported previews automatically prefill the original `.ui` directory/name (and you can click **`Browse…`** to open File Explorer or **`Pick Existing .ui (MCP)`**). Whenever the target `<dir>/<Name>.ui` already exists, the modal warns you with live binding counts, offers **`Preview Binding Diff`**, and switches to **`Replace & Rewire .ui`**.
+- Replacing moves the old `.ui` + `.meta` to `<dir>/_Backup/<Name>_<timestamp>.ui`, creates the new `.ui`, auto-rewires all 5 Craftland binding layers (`EResUI*` FC registrations, `ecaScripts`, `componentList`, `button.clickHandlers`, and `ecaProps` `EntityRefer` pointers), runs a fast audit, and writes `<Name>.rewire-todo.json` + a one-click **Copy Agent Handoff Prompt** for any unresolved structural changes.
+- **CLI flags**: `--diff-only` (read-only binding diff), `--replace --apply-partial` (swap + rewire + emit `rewire-todo.json`), `--mapping <file.json>`, and `--rollback <bindings-backup.json>`.
+- **Tier-2 Agent Workflow**: If `rewire-todo.json` reports unmatched/deleted/type-changed widgets or affected `.fcg` scripts, follow the **`craftland-ui-rewire`** skill (`.agents/skills/craftland-ui-rewire/SKILL.md`).
+
 ---
 
 ## Importing Existing Craftland `.ui` Files → HTML Preview

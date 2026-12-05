@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import threading
 from typing import Any
@@ -970,13 +971,75 @@ def _norm_path_key(p: str) -> str:
     return str(p or "").replace("\\", "/").rstrip("/").lower()
 
 
-def run_studio_server(
+def _pick_export_target_dialog(initial_dir: Path, default_file: str) -> str | None:
+    """Open a native Save File dialog (*.ui) in a clean subprocess and return chosen path or None."""
+    safe_dir = initial_dir if initial_dir.is_dir() else Path.cwd()
+    safe_file = (default_file or "NewUI.ui").strip()
+    if not safe_file.lower().endswith(".ui"):
+        safe_file += ".ui"
+
+    env = dict(os.environ)
+    env["UIC_PICK_DIR"] = str(safe_dir)
+    env["UIC_PICK_FILE"] = safe_file
+
+    if os.name == "nt":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$f = New-Object System.Windows.Forms.Form; "
+            "$f.TopMost = $true; $f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point(-32000,-32000); "
+            "$dlg = New-Object System.Windows.Forms.SaveFileDialog; "
+            "$dlg.Title = 'Choose Craftland .ui Location'; "
+            "$dlg.Filter = 'Craftland UI (*.ui)|*.ui|All Files (*.*)|*.*'; "
+            "$dlg.DefaultExt = 'ui'; "
+            "$dlg.AddExtension = $true; "
+            "$dlg.OverwritePrompt = $false; "
+            "if (Test-Path -LiteralPath $env:UIC_PICK_DIR) { $dlg.InitialDirectory = $env:UIC_PICK_DIR }; "
+            "$dlg.FileName = $env:UIC_PICK_FILE; "
+            "if ($dlg.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.FileName }; "
+            "$f.Dispose()"
+        )
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=300,
+            check=False,
+        )
+        if proc.returncode == 0:
+            chosen = proc.stdout.strip().splitlines()[-1].strip() if proc.stdout.strip() else ""
+            return chosen or None
+        return None
+
+    py_script = (
+        "import os, tkinter as tk; from tkinter import filedialog; "
+        "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
+        "p = filedialog.asksaveasfilename(title='Choose Craftland .ui Location', "
+        "defaultextension='.ui', filetypes=[('Craftland UI', '*.ui'), ('All Files', '*.*')], "
+        "initialdir=os.environ.get('UIC_PICK_DIR'), initialfile=os.environ.get('UIC_PICK_FILE'), "
+        "confirmoverwrite=False); "
+        "r.destroy(); print(p or '')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", py_script],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=300,
+        check=False,
+    )
+    if proc.returncode == 0:
+        chosen = proc.stdout.strip().splitlines()[-1].strip() if proc.stdout.strip() else ""
+        return chosen or None
+    return None
+
+
+def create_studio_server(
     root_dir: Path,
     catalog_dir: Path,
     port: int = 17890,
-    open_browser: bool = False,
-) -> int:
-    """Serve workspace previews and accept live 9-slice save POSTs from file:// or http:// pages."""
+) -> tuple[ThreadingHTTPServer, str]:
+    """Create the Studio HTTP server instance without blocking on serve_forever."""
     resolved_root = root_dir.resolve()
     resolved_catalog = catalog_dir.resolve()
     previews_root = resolved_catalog.parent
@@ -990,7 +1053,7 @@ def run_studio_server(
     build_gallery(previews_root=previews_root, catalog_dir=resolved_catalog, project_root=resolved_root)
     hub_full_url = f"http://127.0.0.1:{port}{hub_url_path}"
 
-    existing = _probe_studio_server(port)
+    existing = _probe_studio_server(port) if port != 0 else None
     if existing is not None:
         existing_root = _norm_path_key(existing.get("root", ""))
         if existing_root and existing_root == _norm_path_key(str(resolved_root)):
@@ -1190,6 +1253,9 @@ def run_studio_server(
                 "/api/save-slice9",
                 "/api/save-ui-edits",
                 "/api/export-craftland-ui",
+                "/api/pick-export-target",
+                "/api/check-export-target",
+                "/api/preview-rewire-diff",
                 "/api/list-craftland-uis",
                 "/api/import-craftland-ui",
             ):
@@ -1362,6 +1428,130 @@ def run_studio_server(
                     self._send_json(200, {"ok": False, "error": str(exc)})
                 return
 
+            if req_path == "/api/pick-export-target":
+                init_dir_raw = str(data.get("initialDirectory") or "").strip().strip("/\\")
+                default_name = str(data.get("defaultFileName") or "NewUI").strip()
+                if not default_name.lower().endswith(".ui"):
+                    default_name += ".ui"
+
+                candidates: list[Path] = []
+                if init_dir_raw:
+                    cand = Path(init_dir_raw)
+                    if not cand.is_absolute():
+                        cand = (resolved_root / cand).resolve()
+                    candidates.append(cand)
+                is_craftland = (resolved_root / "main.gproj").is_file() or (
+                    (resolved_root / "Assets").is_dir() and (resolved_root / "ProjectSettings").is_dir()
+                )
+                if is_craftland:
+                    candidates.extend(
+                        [
+                            (resolved_root / "Assets" / "HUDs").resolve(),
+                            (resolved_root / "Assets" / "UI").resolve(),
+                            (resolved_root / "Assets").resolve(),
+                        ]
+                    )
+                candidates.append(resolved_root)
+                init_dir = next((c for c in candidates if c.is_dir()), resolved_root)
+                try:
+                    chosen_raw = _pick_export_target_dialog(init_dir, default_name)
+                except Exception as exc:
+                    self._send_json(200, {"ok": False, "error": f"Could not open file explorer dialog: {exc}"})
+                    return
+
+                if not chosen_raw:
+                    self._send_json(200, {"ok": True, "cancelled": True})
+                    return
+
+                chosen_path = Path(chosen_raw).resolve()
+                ui_name_out = chosen_path.stem
+                exists_on_disk = chosen_path.is_file()
+                external_proj_root: str | None = None
+                try:
+                    rel_parent = chosen_path.parent.relative_to(resolved_root).as_posix()
+                    rel_file = chosen_path.relative_to(resolved_root).as_posix()
+                    is_inside = True
+                except ValueError:
+                    is_inside = False
+                    ext_proj = detect_craftland_project_root(chosen_path)
+                    if ext_proj is not None:
+                        external_proj_root = ext_proj.resolve().as_posix()
+                        rel_parent = chosen_path.parent.relative_to(ext_proj.resolve()).as_posix()
+                        rel_file = chosen_path.relative_to(ext_proj.resolve()).as_posix()
+                    else:
+                        rel_parent = chosen_path.parent.as_posix()
+                        rel_file = chosen_path.as_posix()
+
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "cancelled": False,
+                        "uiDirectory": rel_parent,
+                        "uiName": ui_name_out,
+                        "uiPath": rel_file,
+                        "absolutePath": chosen_path.as_posix(),
+                        "isInsideProject": is_inside,
+                        "externalProjectRoot": external_proj_root,
+                        "exists": exists_on_disk,
+                    },
+                )
+                return
+
+            if req_path == "/api/check-export-target":
+                ui_dir = str(data.get("uiDirectory") or "").strip() or "Assets/HUDs/_Draft"
+                ui_name = str(data.get("uiName") or "").strip()
+                mcp_url_override = str(data.get("mcpUrl") or "").strip() or None
+                proj_override_raw = str(data.get("projectRoot") or "").strip()
+                eff_proj = Path(proj_override_raw).resolve() if proj_override_raw else resolved_root
+                try:
+                    from export_craftland_ui import inspect_export_target
+
+                    info = inspect_export_target(
+                        project_root=eff_proj,
+                        ui_directory=ui_dir,
+                        ui_name=ui_name,
+                        mcp_url_override=mcp_url_override,
+                    )
+                    self._send_json(200, {"ok": True, **info})
+                except Exception as exc:
+                    self._send_json(200, {"ok": False, "error": str(exc)})
+                return
+
+            if req_path == "/api/preview-rewire-diff":
+                slug = str(data.get("slug") or "").strip()
+                if not slug or "/" in slug or "\\" in slug or slug.startswith("."):
+                    self._send_json(400, {"ok": False, "error": f"Invalid preview slug: {slug!r}"})
+                    return
+                page_path = (previews_root / slug / "index.html").resolve()
+                if not page_path.is_file():
+                    self._send_json(404, {"ok": False, "error": f"Preview page not found: {page_path.as_posix()}"})
+                    return
+                view_id = str(data.get("view") or "").strip() or None
+                ui_name = str(data.get("uiName") or "").strip() or None
+                ui_dir = str(data.get("uiDirectory") or "").strip() or "Assets/HUDs/_Draft"
+                mcp_url_override = str(data.get("mcpUrl") or "").strip() or None
+                proj_override_raw = str(data.get("projectRoot") or "").strip()
+                eff_proj = Path(proj_override_raw).resolve() if proj_override_raw else resolved_root
+                try:
+                    from export_craftland_ui import McpNotDetectedError, run_export_pipeline
+
+                    diff_res = run_export_pipeline(
+                        page_path=page_path,
+                        project_root=eff_proj,
+                        view_id=view_id,
+                        ui_name=ui_name,
+                        ui_directory=ui_dir,
+                        mcp_url_override=mcp_url_override,
+                        diff_only=True,
+                    )
+                    self._send_json(200, {"ok": True, **diff_res})
+                except McpNotDetectedError as exc:
+                    self._send_json(200, {"ok": False, "code": "MCP_NOT_DETECTED", "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(200, {"ok": False, "error": str(exc)})
+                return
+
             if req_path == "/api/export-craftland-ui":
                 slug = str(data.get("slug") or "").strip()
                 if not slug or "/" in slug or "\\" in slug or slug.startswith("."):
@@ -1375,10 +1565,16 @@ def run_studio_server(
                 ui_name = str(data.get("uiName") or "").strip() or None
                 ui_dir = str(data.get("uiDirectory") or "").strip()
                 mcp_url_override = str(data.get("mcpUrl") or "").strip() or None
+                proj_override_raw = str(data.get("projectRoot") or "").strip()
+                eff_proj = Path(proj_override_raw).resolve() if proj_override_raw else resolved_root
                 dry_run = bool(data.get("dryRun", False))
                 take_snapshot = bool(data.get("snapshot", False))
                 save_mcp_config = bool(data.get("saveMcpConfig", False))
                 sync_slice9_meta = bool(data.get("syncSlice9Meta", True))
+                replace_existing = bool(data.get("replaceExisting", False))
+                apply_partial = bool(data.get("applyPartial", replace_existing))
+                mapping_raw = str(data.get("mappingPath") or "").strip()
+                mapping_path = Path(mapping_raw).resolve() if mapping_raw else None
                 if not dry_run and not ui_dir:
                     self._send_json(
                         200,
@@ -1396,7 +1592,7 @@ def run_studio_server(
 
                     export_res = run_export_pipeline(
                         page_path=page_path,
-                        project_root=resolved_root,
+                        project_root=eff_proj,
                         view_id=view_id,
                         ui_name=ui_name,
                         ui_directory=ui_dir,
@@ -1405,6 +1601,9 @@ def run_studio_server(
                         take_snapshot=take_snapshot,
                         save_mcp_config=save_mcp_config,
                         sync_slice9_meta=sync_slice9_meta,
+                        replace_existing=replace_existing,
+                        apply_partial=apply_partial,
+                        mapping_path=mapping_path,
                     )
                     self._send_json(200, {"ok": True, **export_res})
                 except McpNotDetectedError as exc:
@@ -1476,7 +1675,21 @@ def run_studio_server(
             pass
 
     server = _ReusableThreadingHTTPServer(("127.0.0.1", port), StudioRequestHandler)
-    print(f"Studio save server listening on http://127.0.0.1:{port} (hub: {hub_full_url})", flush=True)
+    actual_port = server.server_address[1]
+    hub_full_url = f"http://127.0.0.1:{actual_port}{hub_url_path}"
+    return server, hub_full_url
+
+
+def run_studio_server(
+    root_dir: Path,
+    catalog_dir: Path,
+    port: int = 17890,
+    open_browser: bool = False,
+) -> int:
+    """Serve workspace previews and accept live 9-slice save POSTs from file:// or http:// pages."""
+    server, hub_full_url = create_studio_server(root_dir, catalog_dir, port=port)
+    actual_port = server.server_address[1]
+    print(f"Studio save server listening on http://127.0.0.1:{actual_port} (hub: {hub_full_url})", flush=True)
     if open_browser:
         threading.Timer(0.4, lambda: webbrowser.open(hub_full_url)).start()
     try:

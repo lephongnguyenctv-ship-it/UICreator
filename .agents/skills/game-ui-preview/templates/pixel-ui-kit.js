@@ -8343,8 +8343,264 @@
     mcpUrl: '',
     mcpSource: '',
     projectRoot: '',
+    externalProjectRoot: '',
     existingUiDirs: ['Assets/HUDs/_Draft'],
+    willReplace: false,
+    lastTargetCheck: null,
+    checkTimer: null,
+    lastHandoffPrompt: '',
+    mcpUiItems: [],
   };
+
+  function _parseImportedUiPath(rawPath) {
+    const clean = String(rawPath || '').replace(/\\/g, '/').trim().replace(/^\/+/, '');
+    if (!clean || !clean.toLowerCase().endsWith('.ui')) return null;
+    const idx = clean.lastIndexOf('/');
+    const dir = idx > 0 ? clean.slice(0, idx) : 'Assets/HUDs';
+    const file = idx >= 0 ? clean.slice(idx + 1) : clean;
+    const name = file.slice(0, -3);
+    return name ? { uiDirectory: dir, uiName: name } : null;
+  }
+
+  function _scheduleCraftlandTargetCheck() {
+    if (craftlandExportState.checkTimer) {
+      clearTimeout(craftlandExportState.checkTimer);
+    }
+    craftlandExportState.checkTimer = setTimeout(() => {
+      checkCraftlandExportTarget();
+    }, 240);
+  }
+
+  function _renderReplaceBannerState(targetInfo) {
+    const banner = document.getElementById('wb-export-replace-banner');
+    const diffBox = document.getElementById('wb-export-diff-box');
+    const liveBtn = document.getElementById('wb-export-live-btn');
+    const titleEl = document.getElementById('wb-export-modal-title');
+    if (diffBox) {
+      diffBox.hidden = true;
+      diffBox.innerHTML = '';
+    }
+
+    const exists = Boolean(targetInfo && targetInfo.exists);
+    craftlandExportState.willReplace = exists;
+    craftlandExportState.lastTargetCheck = targetInfo || null;
+
+    if (liveBtn) {
+      liveBtn.textContent = exists ? 'Replace & Rewire .ui' : 'Export to Craftland (.ui)';
+      liveBtn.classList.toggle('wb-btn--warn', exists);
+      liveBtn.classList.toggle('wb-btn--primary', !exists);
+    }
+    if (titleEl) {
+      titleEl.textContent = exists
+        ? 'Replace Existing Craftland UI (.ui + Auto-Rewire)'
+        : 'Export View to Craftland Studio (.ui Draft)';
+    }
+    if (!banner) return;
+    if (!exists) {
+      banner.hidden = true;
+      banner.innerHTML = '';
+      return;
+    }
+
+    const bs = targetInfo.bindingSummary || null;
+    const pills = [];
+    if (bs) {
+      pills.push(`<span class="wb-export-bind-pill">${bs.parentRegistrationCount || 0} FC parent · ${bs.childRegistrationCount || 0} widget regs</span>`);
+      pills.push(`<span class="wb-export-bind-pill">${bs.scriptAttachmentCount || 0} attached scripts</span>`);
+      pills.push(`<span class="wb-export-bind-pill">${bs.componentAttachmentCount || 0} custom comps · ${bs.entityRefCount || 0} EntityRefs</span>`);
+    }
+    const lockWarn = targetInfo.editorSessionActive
+      ? `<div class="wb-export-lock-warn">⚠ Resource Registration editor is open in Craftland Studio — close it before replacing.</div>`
+      : '';
+    banner.hidden = false;
+    banner.innerHTML = `
+      <div class="wb-export-replace-head">
+        <strong>⚠ Existing UI detected: <code>${escapeHtml(targetInfo.uiPath || '')}</code></strong>
+        <button type="button" class="wb-btn wb-btn-sm" data-wb-export-diff>Preview Binding Diff</button>
+      </div>
+      <div class="wb-export-replace-desc">
+        Replacing moves the old <code>.ui</code> to <code>_Backup/</code> for rollback, creates the updated UI, and auto-rewires matched bindings.
+      </div>
+      ${pills.length ? `<div class="wb-export-binding-pills">${pills.join('')}</div>` : ''}
+      ${lockWarn}
+    `;
+  }
+
+  async function checkCraftlandExportTarget() {
+    if (!craftlandExportState.serverOnline) {
+      _renderReplaceBannerState(null);
+      return;
+    }
+    const nameInput = document.getElementById('wb-export-ui-name');
+    const dirInput = document.getElementById('wb-export-ui-dir');
+    const mcpInput = document.getElementById('wb-export-mcp-url');
+    const uiName = (nameInput && nameInput.value.trim()) || '';
+    const uiDirectory = (dirInput && dirInput.value.trim()) || '';
+    const mcpUrl = (mcpInput && mcpInput.value.trim()) || '';
+    if (!uiName || !uiDirectory) {
+      _renderReplaceBannerState(null);
+      return;
+    }
+    const res = await postToStudioServer('/api/check-export-target', {
+      uiDirectory,
+      uiName,
+      mcpUrl,
+      projectRoot: craftlandExportState.externalProjectRoot || '',
+    });
+    if (res.ok && res.data) {
+      _renderReplaceBannerState(res.data);
+    } else {
+      _renderReplaceBannerState(null);
+    }
+  }
+
+  async function pickCraftlandExportTargetWithExplorer() {
+    const nameInput = document.getElementById('wb-export-ui-name');
+    const dirInput = document.getElementById('wb-export-ui-dir');
+    const statusBox = document.getElementById('wb-export-status');
+    const slug = getPreviewSlugForEdits();
+    const initialDirectory = (dirInput && dirInput.value.trim()) || 'Assets/HUDs';
+    const defaultFileName = (nameInput && nameInput.value.trim()) || slugToPascalDraft(slug);
+    const res = await postToStudioServer('/api/pick-export-target', {
+      initialDirectory,
+      defaultFileName,
+    });
+    if (!res.ok) {
+      if (statusBox) {
+        statusBox.hidden = false;
+        statusBox.className = 'wb-export-status is-error';
+        statusBox.innerHTML = `<strong>Browse failed:</strong> ${escapeHtml(res.error || 'Studio backend unavailable.')}`;
+      }
+      return;
+    }
+    const d = res.data || {};
+    if (d.cancelled) return;
+    if (dirInput && d.uiDirectory) {
+      dirInput.value = d.uiDirectory;
+      dirInput.classList.remove('is-prompt-required', 'is-field-error');
+    }
+    if (nameInput && d.uiName) {
+      nameInput.value = d.uiName;
+    }
+    craftlandExportState.externalProjectRoot = d.externalProjectRoot || '';
+    await checkCraftlandExportTarget();
+  }
+
+  async function toggleMcpExistingUiPicker() {
+    const row = document.getElementById('wb-export-mcp-picker-row');
+    const sel = document.getElementById('wb-export-mcp-ui-select');
+    const mcpInput = document.getElementById('wb-export-mcp-url');
+    if (!row || !sel) return;
+    if (!row.hidden) {
+      row.hidden = true;
+      return;
+    }
+    row.hidden = false;
+    sel.innerHTML = '<option value="">Loading .ui assets from Craftland MCP…</option>';
+    const res = await postToStudioServer('/api/list-craftland-uis', {
+      source: 'mcp',
+      mcpUrl: (mcpInput && mcpInput.value.trim()) || '',
+    });
+    if (!res.ok || !Array.isArray(res.data && res.data.items)) {
+      sel.innerHTML = `<option value="">${escapeHtml((res && res.error) || 'Could not list MCP .ui assets')}</option>`;
+      return;
+    }
+    const items = res.data.items;
+    craftlandExportState.mcpUiItems = items;
+    sel.innerHTML =
+      '<option value="">-- Select an existing Craftland .ui to replace --</option>' +
+      items
+        .map(it => `<option value="${escapeHtml(it.path || '')}">${escapeHtml(it.path || it.name || '')}</option>`)
+        .join('');
+  }
+
+  async function previewCraftlandRewireDiff() {
+    const diffBox = document.getElementById('wb-export-diff-box');
+    const viewSelect = document.getElementById('wb-export-view');
+    const nameInput = document.getElementById('wb-export-ui-name');
+    const dirInput = document.getElementById('wb-export-ui-dir');
+    const mcpInput = document.getElementById('wb-export-mcp-url');
+    if (!diffBox) return;
+    diffBox.hidden = false;
+    diffBox.innerHTML = 'Analyzing 5-layer bindings and matching HTML widgets…';
+
+    const slug = getPreviewSlugForEdits();
+    await persistUiEditsToDisk();
+    const res = await postToStudioServer('/api/preview-rewire-diff', {
+      slug,
+      view: (viewSelect && viewSelect.value) || '',
+      uiName: (nameInput && nameInput.value.trim()) || '',
+      uiDirectory: (dirInput && dirInput.value.trim()) || '',
+      mcpUrl: (mcpInput && mcpInput.value.trim()) || '',
+      projectRoot: craftlandExportState.externalProjectRoot || '',
+    });
+    if (!res.ok) {
+      diffBox.innerHTML = `<span class="wb-export-diff-err">Diff failed: ${escapeHtml(res.error || 'Unknown error')}</span>`;
+      return;
+    }
+    const d = res.data || {};
+    const ms = d.matchStats || {};
+    const unresolved = Array.isArray(d.unresolvedItems) ? d.unresolvedItems : [];
+    const affectedFiles = Array.isArray(d.affectedScripts)
+      ? Array.from(new Set(d.affectedScripts.map(a => a.filePath).filter(Boolean)))
+      : [];
+
+    const unresHtml = unresolved.length
+      ? `<ul>${unresolved
+          .slice(0, 8)
+          .map(
+            u =>
+              `<li><code>${escapeHtml(u.category || '')}</code>: <strong>${escapeHtml(
+                u.oldName || u.childKey || u.propLabel || u.oldEntityId || ''
+              )}</strong> (${escapeHtml(u.reason || '')})</li>`
+          )
+          .join('')}${unresolved.length > 8 ? `<li>+${unresolved.length - 8} more…</li>` : ''}</ul>`
+      : '<div class="wb-export-diff-clean">✓ 100% of active bound widgets matched cleanly — auto-rewire will complete with 0 manual steps!</div>';
+
+    diffBox.innerHTML = `
+      <div class="wb-export-diff-summary">
+        Matched: <strong>${ms.matchedCount || 0}/${ms.totalBoundEntities || 0}</strong>
+        (ID: ${ms.matchedById || 0}, Name: ${ms.matchedByName || 0}) ·
+        Unresolved: <strong>${ms.unresolvedCount || 0}</strong> ·
+        Affected <code>.fcg</code>: <strong>${affectedFiles.length}</strong>
+      </div>
+      ${unresHtml}
+    `;
+  }
+
+  function _copyTextToClipboard(text, btnEl) {
+    const done = () => {
+      if (!btnEl) return;
+      const orig = btnEl.textContent;
+      btnEl.textContent = '✓ Copied!';
+      setTimeout(() => {
+        btnEl.textContent = orig;
+      }, 1800);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); } catch {}
+        document.body.removeChild(ta);
+        done();
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch {}
+      document.body.removeChild(ta);
+      done();
+    }
+  }
 
   function _exportPrefKey(kind) {
     const rootKey = (craftlandExportState.projectRoot || global.location.pathname || 'default').toLowerCase();
@@ -8473,13 +8729,22 @@
             <select id="wb-export-view" class="wb-select"></select>
           </div>
           <div class="wb-export-field">
-            <label for="wb-export-ui-name">Target Draft UI Name</label>
+            <label for="wb-export-ui-name">Target UI Name</label>
             <input id="wb-export-ui-name" class="wb-slice-input" type="text" placeholder="CheckpointRewardDraft">
           </div>
           <div class="wb-export-field">
-            <label id="wb-export-ui-dir-label" for="wb-export-ui-dir">Target Output Directory</label>
-            <input id="wb-export-ui-dir" class="wb-slice-input" type="text" list="wb-export-ui-dir-list" placeholder="e.g. Assets/HUDs/_Draft">
+            <div class="wb-export-label-row">
+              <label id="wb-export-ui-dir-label" for="wb-export-ui-dir">Target Output Directory</label>
+              <button type="button" class="wb-export-link-btn" data-wb-export-mcp-pick-toggle>Pick Existing .ui (MCP)</button>
+            </div>
+            <div class="wb-export-path-row">
+              <input id="wb-export-ui-dir" class="wb-slice-input" type="text" list="wb-export-ui-dir-list" placeholder="e.g. Assets/HUDs/_Draft">
+              <button type="button" class="wb-btn wb-btn-sm" data-wb-export-browse title="Open File Explorer to choose folder or existing .ui to replace">Browse…</button>
+            </div>
             <datalist id="wb-export-ui-dir-list"></datalist>
+            <div id="wb-export-mcp-picker-row" class="wb-export-mcp-picker-row" hidden>
+              <select id="wb-export-mcp-ui-select" class="wb-select"></select>
+            </div>
             <div id="wb-export-dir-chips" class="wb-export-dir-chips" hidden></div>
           </div>
           <div class="wb-export-field">
@@ -8490,9 +8755,11 @@
               <span>Save MCP URL to project <code>.mcp.json</code> for future exports</span>
             </label>
           </div>
+          <div id="wb-export-replace-banner" class="wb-export-replace-banner" hidden></div>
+          <div id="wb-export-diff-box" class="wb-export-diff-box" hidden></div>
           <div class="wb-export-actions">
             <button type="button" class="wb-btn" data-wb-export-run="dry">Dry-Run Plan</button>
-            <button type="button" class="wb-btn wb-btn--primary" data-wb-export-run="live">Export to Craftland (.ui)</button>
+            <button id="wb-export-live-btn" type="button" class="wb-btn wb-btn--primary" data-wb-export-run="live">Export to Craftland (.ui)</button>
           </div>
           <div id="wb-export-status" class="wb-export-status" hidden></div>
         </div>
@@ -8505,6 +8772,25 @@
         modal.hidden = true;
         return;
       }
+      if (evt.target.closest('[data-wb-export-browse]')) {
+        pickCraftlandExportTargetWithExplorer();
+        return;
+      }
+      if (evt.target.closest('[data-wb-export-mcp-pick-toggle]')) {
+        toggleMcpExistingUiPicker();
+        return;
+      }
+      if (evt.target.closest('[data-wb-export-diff]')) {
+        previewCraftlandRewireDiff();
+        return;
+      }
+      const copyBtn = evt.target.closest('[data-wb-export-copy-handoff]');
+      if (copyBtn) {
+        if (craftlandExportState.lastHandoffPrompt) {
+          _copyTextToClipboard(craftlandExportState.lastHandoffPrompt, copyBtn);
+        }
+        return;
+      }
       const dirPick = evt.target.closest('[data-wb-export-dir-pick]');
       if (dirPick) {
         const dirInput = document.getElementById('wb-export-ui-dir');
@@ -8512,6 +8798,7 @@
           dirInput.value = dirPick.getAttribute('data-wb-export-dir-pick') || '';
           dirInput.classList.remove('is-prompt-required', 'is-field-error');
           dirInput.focus();
+          _scheduleCraftlandTargetCheck();
         }
         return;
       }
@@ -8519,6 +8806,26 @@
       if (runBtn) {
         const isDry = runBtn.getAttribute('data-wb-export-run') === 'dry';
         triggerCraftlandUiExport(isDry);
+      }
+    });
+
+    modal.addEventListener('change', evt => {
+      const target = evt.target;
+      if (target && target.id === 'wb-export-mcp-ui-select' && target.value) {
+        const parsed = _parseImportedUiPath(target.value);
+        if (parsed) {
+          const dirInput = document.getElementById('wb-export-ui-dir');
+          const nameInput = document.getElementById('wb-export-ui-name');
+          if (dirInput) {
+            dirInput.value = parsed.uiDirectory;
+            dirInput.classList.remove('is-prompt-required', 'is-field-error');
+          }
+          if (nameInput) {
+            nameInput.value = parsed.uiName;
+          }
+          craftlandExportState.externalProjectRoot = '';
+          checkCraftlandExportTarget();
+        }
       }
     });
 
@@ -8531,9 +8838,14 @@
         if (saveRow) {
           saveRow.hidden = craftlandExportState.mcpDetected && !target.value.trim();
         }
+        _scheduleCraftlandTargetCheck();
       } else if (target && target.id === 'wb-export-ui-dir') {
         target.classList.remove('is-field-error');
         target.classList.toggle('is-prompt-required', !craftlandExportState.mcpDetected && !target.value.trim());
+        craftlandExportState.externalProjectRoot = '';
+        _scheduleCraftlandTargetCheck();
+      } else if (target && target.id === 'wb-export-ui-name') {
+        _scheduleCraftlandTargetCheck();
       }
     });
     return modal;
@@ -8568,13 +8880,18 @@
     }
 
     const slug = getPreviewSlugForEdits();
+    const importedMeta = _parseImportedUiPath(document.body && document.body.getAttribute('data-imported-ui'));
     if (nameInput && !nameInput.value.trim()) {
-      nameInput.value = slugToPascalDraft(slug);
+      nameInput.value = importedMeta ? importedMeta.uiName : slugToPascalDraft(slug);
+    }
+    if (dirInput && !dirInput.value.trim() && importedMeta) {
+      dirInput.value = importedMeta.uiDirectory;
     }
     if (statusBox) {
       statusBox.hidden = true;
       statusBox.innerHTML = '';
     }
+    _renderReplaceBannerState(null);
 
     craftlandExportState.checked = false;
     renderCraftlandExportMcpState();
@@ -8605,7 +8922,9 @@
       mcpInput.value = savedMcp;
     }
     if (dirInput && !dirInput.value.trim()) {
-      if (savedDir) {
+      if (importedMeta) {
+        dirInput.value = importedMeta.uiDirectory;
+      } else if (savedDir) {
         dirInput.value = savedDir;
       } else if (craftlandExportState.mcpDetected) {
         dirInput.value = craftlandExportState.existingUiDirs[0] || 'Assets/HUDs/_Draft';
@@ -8614,6 +8933,7 @@
     }
 
     renderCraftlandExportMcpState();
+    await checkCraftlandExportTarget();
     if (craftlandExportState.serverOnline && !craftlandExportState.mcpDetected) {
       if (mcpInput && !mcpInput.value.trim()) {
         mcpInput.focus();
@@ -8676,6 +8996,8 @@
       statusBox.className = 'wb-export-status';
       statusBox.textContent = dryRun
         ? 'Extracting 1500×750 DOM layout plan via Playwright (dry-run)…'
+        : craftlandExportState.willReplace
+        ? 'Backing up old .ui to _Backup/, creating replacement .ui, and rewiring bindings…'
         : 'Extracting 1500×750 DOM layout plan and pushing entities to Craftland Studio MCP…';
     }
 
@@ -8688,6 +9010,9 @@
       mcpUrl,
       saveMcpConfig,
       dryRun: Boolean(dryRun),
+      replaceExisting: Boolean(!dryRun && craftlandExportState.willReplace),
+      applyPartial: true,
+      projectRoot: craftlandExportState.externalProjectRoot || '',
     });
 
     if (!statusBox) return;
@@ -8739,11 +9064,51 @@
         : '';
 
     statusBox.className = 'wb-export-status is-ok';
+    craftlandExportState.lastHandoffPrompt = d.agentHandoffPrompt || '';
     if (d.dryRun) {
       statusBox.innerHTML = `
         <div><strong>✓ Dry-Run Plan Generated</strong> (${d.entityCount || 0} Craftland entities)</div>
         <div>Target: <code>${escapeHtml(d.uiPath || `${uiDirectory}/${uiName}.ui`)}</code></div>
         ${d.planPath ? `<div>Plan JSON: <code>${escapeHtml(d.planPath)}</code></div>` : ''}
+        ${metaSyncHtml}
+        ${warnHtml}
+      `;
+    } else if (d.replaced) {
+      const rr = d.rewireReport || {};
+      const rc = rr.rewiredCounts || {};
+      const audit = rr.audit || {};
+      const unres = Array.isArray(rr.unresolvedItems) ? rr.unresolvedItems : [];
+      const unresListHtml =
+        unres.length > 0
+          ? `<ul class="wb-export-unres-list">${unres
+              .slice(0, 6)
+              .map(
+                u =>
+                  `<li><code>${escapeHtml(u.category || '')}</code>: <strong>${escapeHtml(
+                    u.oldName || u.childKey || u.propLabel || u.oldEntityId || ''
+                  )}</strong> (${escapeHtml(u.reason || '')})</li>`
+              )
+              .join('')}${unres.length > 6 ? `<li>+${unres.length - 6} more in rewire-todo.json</li>` : ''}</ul>`
+          : '';
+      const handoffHtml =
+        d.status !== 'CLEAN' && d.agentHandoffPrompt
+          ? `<div class="wb-export-handoff-box">
+               <div class="wb-export-handoff-head">
+                 <strong>Agent Handoff Required (${unres.length} unresolved item${unres.length === 1 ? '' : 's'})</strong>
+                 <button type="button" class="wb-btn wb-btn-sm wb-btn--copy" data-wb-export-copy-handoff>Copy Agent Handoff Prompt</button>
+               </div>
+               <div>Todo JSON: <code>${escapeHtml(d.rewireTodoPath || '')}</code></div>
+               ${unresListHtml}
+             </div>`
+          : `<div><strong>✓ Clean Auto-Rewire:</strong> 0 unresolved bindings, ${audit.staleRegistrationCount || 0} stale registrations.</div>`;
+
+      statusBox.innerHTML = `
+        <div><strong>✓ Replaced &amp; Rewired Craftland UI!</strong> (${d.entityCount || 0} entities · status: <code>${escapeHtml(d.status || 'CLEAN')}</code>)</div>
+        <div>New Asset: <code>${escapeHtml(d.uiPath || '')}</code> (ID: <code>${escapeHtml(d.uiId || '')}</code>)</div>
+        ${d.backupPath ? `<div>Old UI Backup: <code>${escapeHtml(d.backupPath)}</code></div>` : ''}
+        ${d.remoteManualBackupNote ? `<div class="wb-export-lock-warn">${escapeHtml(d.remoteManualBackupNote)}</div>` : ''}
+        <div>Rewired: <strong>${rc.parentRegistrations || 0}</strong> parent / <strong>${rc.childRegistrations || 0}</strong> widget regs · <strong>${rc.ecaScriptsEntities || 0}</strong> scripts · <strong>${rc.componentEntities || 0}</strong> comps · <strong>${rc.entityRefsRemapped || 0}</strong> EntityRefs</div>
+        ${handoffHtml}
         ${metaSyncHtml}
         ${warnHtml}
       `;

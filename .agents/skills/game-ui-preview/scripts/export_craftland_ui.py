@@ -849,39 +849,41 @@ def apply_plan_to_craftland_mcp(
     ui_directory: str,
     ui_name: str,
     take_snapshot: bool = False,
+    force_create_new: bool = False,
 ) -> dict[str, Any]:
     """Create or update <ui_directory>/<ui_name>.ui in Craftland Studio via MCP."""
     ui_rel_path = f"{ui_directory.rstrip('/')}/{ui_name}.ui"
     ui_id: str | None = None
     root_id: str | None = None
 
-    # Check if the target Draft .ui asset already exists in Craftland Studio
-    try:
-        existing = client.call_tool("asset-get", {"assetId": ui_rel_path, "withEntities": "true"})
-        if isinstance(existing, dict):
-            ui_id = _extract_result_id(existing)
-            entities_list = existing.get("entities") or []
-            for ent in entities_list:
-                if isinstance(ent, dict) and ent.get("entityType") == "UIRootEntity":
-                    root_id = ent.get("id")
-                    break
-            # Clear existing direct children of UIRootEntity so re-exporting is clean & idempotent
-            if ui_id and root_id:
-                direct_child_ids = [
-                    ent["id"]
-                    for ent in entities_list
-                    if isinstance(ent, dict)
-                    and ent.get("parentId") == root_id
-                    and isinstance(ent.get("id"), str)
-                ]
-                for cid in direct_child_ids:
-                    client.call_tool(
-                        "asset-entity-remove",
-                        {"assetId": ui_id, "entityId": cid},
-                    )
-    except Exception:
-        ui_id = None
-        root_id = None
+    # Check if the target Draft .ui asset already exists in Craftland Studio (unless force_create_new)
+    if not force_create_new:
+        try:
+            existing = client.call_tool("asset-get", {"assetId": ui_rel_path, "withEntities": "true"})
+            if isinstance(existing, dict):
+                ui_id = _extract_result_id(existing)
+                entities_list = existing.get("entities") or []
+                for ent in entities_list:
+                    if isinstance(ent, dict) and ent.get("entityType") == "UIRootEntity":
+                        root_id = ent.get("id")
+                        break
+                # Clear existing direct children of UIRootEntity so re-exporting is clean & idempotent
+                if ui_id and root_id:
+                    direct_child_ids = [
+                        ent["id"]
+                        for ent in entities_list
+                        if isinstance(ent, dict)
+                        and ent.get("parentId") == root_id
+                        and isinstance(ent.get("id"), str)
+                    ]
+                    for cid in direct_child_ids:
+                        client.call_tool(
+                            "asset-entity-remove",
+                            {"assetId": ui_id, "entityId": cid},
+                        )
+        except Exception:
+            ui_id = None
+            root_id = None
 
     if not ui_id or not root_id:
         created = client.call_tool("ui-create", {"directoryPath": ui_directory, "name": ui_name})
@@ -933,6 +935,7 @@ def apply_plan_to_craftland_mcp(
         tf = ent.get("transform") or {}
         props: dict[str, Any] = {
             "name": final_name,
+            "activeSelf": bool(ent.get("activeSelf", True)),
             "transform.anchorMin": tf.get("anchorMin", {"x": 0, "y": 0}),
             "transform.anchorMax": tf.get("anchorMax", {"x": 0, "y": 0}),
             "transform.pivot": tf.get("pivot", {"x": 0, "y": 0}),
@@ -1059,10 +1062,76 @@ def apply_plan_to_craftland_mcp(
     return {
         "uiId": ui_id,
         "uiPath": ui_rel_path,
+        "rootId": root_id,
+        "entityIdMap": id_map,
         "createdWidgets": created_count,
         "verifiedEntityCount": verified_entities,
         "mcpWarnings": mcp_warnings,
         "snapshotBytes": snapshot_bytes,
+    }
+
+
+def inspect_export_target(
+    project_root: Path,
+    ui_directory: str,
+    ui_name: str,
+    mcp_url_override: str | None = None,
+) -> dict[str, Any]:
+    """Check whether <ui_directory>/<ui_name>.ui already exists and return its binding summary."""
+    clean_dir = str(ui_directory or "").replace("\\", "/").strip().strip("/") or "Assets/HUDs/_Draft"
+    clean_name = str(ui_name or "").strip()
+    if clean_name.lower().endswith(".ui"):
+        clean_name = clean_name[:-3]
+    ui_rel_path = f"{clean_dir}/{clean_name}.ui" if clean_name else ""
+
+    resolved_proj = project_root.resolve()
+    local_exists = bool(ui_rel_path and (resolved_proj / ui_rel_path).is_file())
+
+    mcp_url, _ = discover_mcp_info(resolved_proj, override=mcp_url_override)
+    mcp_exists = False
+    mcp_connected = False
+    asset_id: str | None = None
+    editor_session_active = False
+    binding_summary: dict[str, Any] | None = None
+
+    if mcp_url and ui_rel_path:
+        client = CraftlandMcpClient(mcp_url)
+        try:
+            client.initialize()
+            mcp_connected = True
+            from craftland_ui_rewire import extract_ui_binding_inventory
+
+            inv = extract_ui_binding_inventory(
+                client=client,
+                target_ui_path=ui_rel_path,
+                project_root=resolved_proj,
+                include_script_scan=False,
+            )
+            mcp_exists = True
+            asset_id = inv["assetId"]
+            editor_session_active = inv["editorSessionActive"]
+            binding_summary = inv["summary"]
+        except Exception:
+            try:
+                reg_resp = client.call_tool("fc-asset-registration-list", {})
+                if isinstance(reg_resp, dict):
+                    editor_session_active = bool(reg_resp.get("editorSessionActive", False))
+            except Exception:
+                pass
+        finally:
+            client.close()
+
+    return {
+        "exists": bool(local_exists or mcp_exists),
+        "localExists": local_exists,
+        "mcpExists": mcp_exists,
+        "mcpConnected": mcp_connected,
+        "uiDirectory": clean_dir,
+        "uiName": clean_name,
+        "uiPath": ui_rel_path,
+        "assetId": asset_id,
+        "editorSessionActive": editor_session_active,
+        "bindingSummary": binding_summary,
     }
 
 
@@ -1081,6 +1150,10 @@ def run_export_pipeline(
     take_snapshot: bool = False,
     save_mcp_config: bool = False,
     sync_slice9_meta: bool = True,
+    replace_existing: bool = False,
+    apply_partial: bool = False,
+    diff_only: bool = False,
+    mapping_path: Path | None = None,
 ) -> dict[str, Any]:
     """End-to-end orchestration for CLI and Studio server POST /api/export-craftland-ui."""
     resolved_page = page_path.resolve()
@@ -1098,10 +1171,17 @@ def run_export_pipeline(
     if not clean_ui_directory:
         clean_ui_directory = "Assets/HUDs/_Draft"
 
-    # Fail fast before Playwright extraction in live mode if no Craftland MCP is configured
+    # Fail fast before Playwright extraction in live / diff-only mode if no Craftland MCP is configured
     mcp_url: str | None = None
-    if not dry_run:
+    if not dry_run or diff_only:
         mcp_url = discover_mcp_url(resolved_proj, override=mcp_url_override)
+
+    mapping_overrides: dict[str, Any] | None = None
+    if mapping_path is not None:
+        mp = mapping_path.resolve()
+        if not mp.is_file():
+            raise FileNotFoundError(f"Mapping file not found: {mp}")
+        mapping_overrides = json.loads(mp.read_text(encoding="utf-8"))
 
     if existing_plan_path and existing_plan_path.is_file():
         plan = json.loads(existing_plan_path.read_text(encoding="utf-8"))
@@ -1123,7 +1203,7 @@ def run_export_pipeline(
 
     warnings = resolve_plan_textures_on_disk(plan, resolved_proj)
     synced_meta_slice9 = (
-        sync_plan_slice9_to_craftland_meta(plan, resolved_proj, dry_run=dry_run)
+        sync_plan_slice9_to_craftland_meta(plan, resolved_proj, dry_run=(dry_run or diff_only))
         if sync_slice9_meta
         else []
     )
@@ -1139,7 +1219,7 @@ def run_export_pipeline(
     ui_rel_path = f"{clean_ui_directory}/{target_ui_name}.ui"
     entity_count = len(plan.get("entities") or [])
 
-    if dry_run:
+    if dry_run and not diff_only:
         return {
             "dryRun": True,
             "uiId": None,
@@ -1155,48 +1235,162 @@ def run_export_pipeline(
     assert mcp_url is not None
     client = CraftlandMcpClient(mcp_url)
     client.initialize()
+    try:
+        saved_mcp_path: str | None = None
+        if save_mcp_config and mcp_url_override and mcp_url_override.strip():
+            try:
+                saved_path = save_mcp_url_to_project(resolved_proj, mcp_url)
+                saved_mcp_path = saved_path.relative_to(resolved_proj).as_posix()
+            except Exception:
+                saved_mcp_path = None
 
-    saved_mcp_path: str | None = None
-    if save_mcp_config and mcp_url_override and mcp_url_override.strip():
-        try:
-            saved_path = save_mcp_url_to_project(resolved_proj, mcp_url)
-            saved_mcp_path = saved_path.relative_to(resolved_proj).as_posix()
-        except Exception:
-            saved_mcp_path = None
+        if diff_only:
+            from craftland_ui_rewire import extract_ui_binding_inventory, match_bindings_to_plan
 
-    mcp_res = apply_plan_to_craftland_mcp(
-        plan=plan,
-        client=client,
-        ui_directory=clean_ui_directory,
-        ui_name=target_ui_name,
-        take_snapshot=take_snapshot,
-    )
-    all_warnings = list(warnings) + [{"type": "mcp-warning", "message": w} for w in mcp_res.get("mcpWarnings", [])]
+            inv = extract_ui_binding_inventory(
+                client=client,
+                target_ui_path=ui_rel_path,
+                project_root=resolved_proj,
+                include_script_scan=True,
+            )
+            match_res = match_bindings_to_plan(inv, plan, mapping_overrides=mapping_overrides)
+            diff_out = out_plan.parent / f"{target_ui_name}.rewire-diff.json"
+            diff_payload = {
+                "uiPath": inv["assetPath"],
+                "assetId": inv["assetId"],
+                "editorSessionActive": inv["editorSessionActive"],
+                "bindingSummary": inv["summary"],
+                "matchStats": match_res["stats"],
+                "entityMatches": match_res["entityMatches"],
+                "unresolvedItems": match_res["unresolvedItems"],
+                "preexistingDangling": match_res["preexistingDangling"],
+                "affectedScripts": match_res["affectedScripts"],
+            }
+            diff_out.write_text(json.dumps(diff_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            try:
+                diff_rel = diff_out.relative_to(resolved_proj).as_posix()
+            except ValueError:
+                diff_rel = diff_out.as_posix()
+            return {
+                "diffOnly": True,
+                "mcpUrl": mcp_url,
+                "uiName": target_ui_name,
+                "planPath": plan_rel,
+                "diffPath": diff_rel,
+                "warnings": warnings,
+                **diff_payload,
+            }
 
-    snapshot_rel: str | None = None
-    snap_bytes = mcp_res.get("snapshotBytes")
-    if isinstance(snap_bytes, (bytes, bytearray)) and snap_bytes:
-        snap_out = out_plan.parent / f"{plan.get('view') or 'active'}.craftland-snapshot.png"
-        snap_out.write_bytes(snap_bytes)
-        try:
-            snapshot_rel = snap_out.relative_to(resolved_proj).as_posix()
-        except ValueError:
-            snapshot_rel = snap_out.as_posix()
+        target_exists = False
+        if replace_existing:
+            try:
+                probe = client.call_tool("asset-get", {"assetId": ui_rel_path, "withEntities": "false"})
+                if isinstance(probe, dict) and probe.get("id"):
+                    target_exists = True
+            except Exception:
+                target_exists = False
 
-    return {
-        "dryRun": False,
-        "mcpUrl": mcp_url,
-        "savedMcpPath": saved_mcp_path,
-        "uiId": mcp_res["uiId"],
-        "uiName": target_ui_name,
-        "uiPath": mcp_res["uiPath"],
-        "view": plan.get("view"),
-        "entityCount": mcp_res["verifiedEntityCount"],
-        "planPath": plan_rel,
-        "warnings": all_warnings,
-        "snapshotPath": snapshot_rel,
-        "syncedMetaSlice9": synced_meta_slice9,
-    }
+        if replace_existing and target_exists:
+            from craftland_ui_rewire import replace_and_rewire_ui
+
+            rep_res = replace_and_rewire_ui(
+                plan=plan,
+                client=client,
+                ui_directory=clean_ui_directory,
+                ui_name=target_ui_name,
+                project_root=resolved_proj,
+                preview_dir=resolved_page.parent,
+                apply_partial=apply_partial,
+                mapping_overrides=mapping_overrides,
+                take_snapshot=take_snapshot,
+            )
+            if rep_res.get("blocked"):
+                return {
+                    "dryRun": False,
+                    "replaced": False,
+                    "blocked": True,
+                    "status": rep_res["status"],
+                    "mcpUrl": mcp_url,
+                    "uiName": target_ui_name,
+                    "uiPath": ui_rel_path,
+                    "planPath": plan_rel,
+                    "rewireTodoPath": rep_res["rewireTodoPath"],
+                    "matchStats": rep_res["matchStats"],
+                    "unresolvedItems": rep_res["unresolvedItems"],
+                    "warnings": warnings,
+                }
+            all_warnings = list(warnings) + [
+                {"type": "mcp-warning", "message": w} for w in rep_res.get("mcpWarnings", [])
+            ]
+            snapshot_rel: str | None = None
+            snap_bytes = rep_res.get("snapshotBytes")
+            if isinstance(snap_bytes, (bytes, bytearray)) and snap_bytes:
+                snap_out = out_plan.parent / f"{plan.get('view') or 'active'}.craftland-snapshot.png"
+                snap_out.write_bytes(snap_bytes)
+                try:
+                    snapshot_rel = snap_out.relative_to(resolved_proj).as_posix()
+                except ValueError:
+                    snapshot_rel = snap_out.as_posix()
+            return {
+                "dryRun": False,
+                "replaced": True,
+                "status": rep_res["status"],
+                "mcpUrl": mcp_url,
+                "savedMcpPath": saved_mcp_path,
+                "uiId": rep_res["uiId"],
+                "uiName": target_ui_name,
+                "uiPath": rep_res["uiPath"],
+                "view": plan.get("view"),
+                "entityCount": rep_res["verifiedEntityCount"],
+                "planPath": plan_rel,
+                "warnings": all_warnings,
+                "snapshotPath": snapshot_rel,
+                "syncedMetaSlice9": synced_meta_slice9,
+                "backupPath": rep_res.get("backupPath"),
+                "rollbackManifestPath": rep_res.get("rollbackManifestPath"),
+                "rollbackCommand": rep_res.get("rollbackCommand"),
+                "remoteManualBackupNote": rep_res.get("remoteManualBackupNote"),
+                "rewireTodoPath": rep_res.get("rewireTodoPath"),
+                "agentHandoffPrompt": rep_res.get("agentHandoffPrompt"),
+                "rewireReport": rep_res.get("rewireReport"),
+            }
+
+        mcp_res = apply_plan_to_craftland_mcp(
+            plan=plan,
+            client=client,
+            ui_directory=clean_ui_directory,
+            ui_name=target_ui_name,
+            take_snapshot=take_snapshot,
+        )
+        all_warnings = list(warnings) + [{"type": "mcp-warning", "message": w} for w in mcp_res.get("mcpWarnings", [])]
+
+        snapshot_rel = None
+        snap_bytes = mcp_res.get("snapshotBytes")
+        if isinstance(snap_bytes, (bytes, bytearray)) and snap_bytes:
+            snap_out = out_plan.parent / f"{plan.get('view') or 'active'}.craftland-snapshot.png"
+            snap_out.write_bytes(snap_bytes)
+            try:
+                snapshot_rel = snap_out.relative_to(resolved_proj).as_posix()
+            except ValueError:
+                snapshot_rel = snap_out.as_posix()
+
+        return {
+            "dryRun": False,
+            "replaced": False,
+            "mcpUrl": mcp_url,
+            "savedMcpPath": saved_mcp_path,
+            "uiId": mcp_res["uiId"],
+            "uiName": target_ui_name,
+            "uiPath": mcp_res["uiPath"],
+            "view": plan.get("view"),
+            "entityCount": mcp_res["verifiedEntityCount"],
+            "planPath": plan_rel,
+            "warnings": all_warnings,
+            "snapshotPath": snapshot_rel,
+            "syncedMetaSlice9": synced_meta_slice9,
+        }
+    finally:
+        client.close()
 
 
 def _prompt_for_mcp_and_output_dir(
@@ -1245,7 +1439,7 @@ def _prompt_for_mcp_and_output_dir(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export a UICreator HTML preview view to a Craftland Studio .ui draft via MCP.")
-    parser.add_argument("--page", required=True, help="Path to preview index.html (e.g. Tools/ui-previews/checkpoint-reward/index.html).")
+    parser.add_argument("--page", default=None, help="Path to preview index.html (e.g. Tools/ui-previews/checkpoint-reward/index.html).")
     parser.add_argument("--view", default=None, help="Target [data-ui-view] ID to export (defaults to active view).")
     parser.add_argument("--ui-name", default=None, help="Target Craftland UI asset name (defaults to <PascalSlug>Draft).")
     parser.add_argument(
@@ -1268,7 +1462,37 @@ def main() -> int:
         action="store_true",
         help="Skip syncing web 9-slice borders back to Craftland <sprite>.png.meta files during export.",
     )
+    parser.add_argument("--replace", action="store_true", help="Replace an existing .ui asset (moves old to _Backup/ and rewires 5 binding layers).")
+    parser.add_argument("--apply-partial", action="store_true", help="With --replace, proceed with swap even when unresolved bindings remain and emit rewire-todo.json.")
+    parser.add_argument("--diff-only", action="store_true", help="Read-only pre-flight binding diff against target .ui without modifying any files.")
+    parser.add_argument("--mapping", default=None, help="Optional JSON mapping overrides file for --replace or --diff-only.")
+    parser.add_argument("--rollback", default=None, help="Restore an old .ui and its FC registrations from a <Name>_<ts>.bindings-backup.json manifest.")
     args = parser.parse_args()
+
+    if args.rollback:
+        manifest_path = Path(args.rollback).resolve()
+        resolved_proj = (
+            Path(args.project_root).resolve()
+            if args.project_root
+            else (detect_craftland_project_root(manifest_path) or Path.cwd().resolve())
+        )
+        mcp_url = discover_mcp_url(resolved_proj, override=args.mcp_url)
+        client = CraftlandMcpClient(mcp_url)
+        client.initialize()
+        try:
+            from craftland_ui_rewire import rollback_ui_replacement
+
+            rb_res = rollback_ui_replacement(manifest_path, client, project_root=resolved_proj)
+        finally:
+            client.close()
+        print(
+            f"[ROLLBACK OK] Restored {rb_res['restoredUiPath']} (assetId: {rb_res['restoredAssetId']}, "
+            f"parents: {rb_res['restoredParentRegistrations']}, children: {rb_res['restoredChildRegistrations']})"
+        )
+        return 0
+
+    if not args.page:
+        parser.error("--page is required unless --rollback is specified.")
 
     resolved_page = Path(args.page).resolve()
     resolved_proj = (
@@ -1280,7 +1504,7 @@ def main() -> int:
     ui_directory = args.ui_directory
     save_mcp = bool(args.save_mcp)
 
-    if not args.dry_run:
+    if not args.dry_run or args.diff_only:
         detected_url, _ = discover_mcp_info(resolved_proj, override=mcp_url_override)
         if not detected_url:
             if sys.stdin.isatty() and not args.non_interactive:
@@ -1317,10 +1541,42 @@ def main() -> int:
         take_snapshot=args.snapshot,
         save_mcp_config=save_mcp,
         sync_slice9_meta=not args.no_sync_slice9_meta,
+        replace_existing=bool(args.replace),
+        apply_partial=bool(args.apply_partial),
+        diff_only=bool(args.diff_only),
+        mapping_path=Path(args.mapping) if args.mapping else None,
     )
 
     synced_meta = res.get("syncedMetaSlice9") or []
-    if res["dryRun"]:
+    if res.get("diffOnly"):
+        ms = res["matchStats"]
+        bs = res["bindingSummary"]
+        print(
+            f"[DIFF OK] Target {res['uiPath']} (assetId: {res['assetId']}) | "
+            f"Registrations: {bs['parentRegistrationCount']} parent / {bs['childRegistrationCount']} child | "
+            f"Scripts: {bs['scriptAttachmentCount']} | Comps: {bs['componentAttachmentCount']} | "
+            f"EntityRefs: {bs['entityRefCount']} | Affected .fcg: {bs['affectedScriptFileCount']}"
+        )
+        print(
+            f"  Bound entities: {ms['totalBoundEntities']} | Matched: {ms['matchedCount']} "
+            f"(by ID: {ms['matchedById']}, by name: {ms['matchedByName']}, override: {ms['matchedByMapping']}) | "
+            f"Unresolved: {ms['unresolvedCount']} | Diff JSON: {res['diffPath']}"
+        )
+        if res["unresolvedItems"]:
+            print("  Unresolved items:")
+            for item in res["unresolvedItems"][:10]:
+                print(f"    - [{item['category']}] {item.get('oldName') or item.get('childKey') or item.get('propLabel')} ({item['reason']})")
+        return 0
+
+    if res.get("blocked"):
+        ms = res["matchStats"]
+        print(
+            f"[REPLACE BLOCKED] {ms['unresolvedCount']} unresolved binding(s) found for {res['uiPath']}. "
+            f"Live .ui was NOT modified. Review {res['rewireTodoPath']} and re-run with --mapping or --apply-partial."
+        )
+        return 3
+
+    if res.get("dryRun"):
         print(
             f"[DRY-RUN OK] View '{res['view']}' -> {res['entityCount']} Craftland entities "
             f"(target: {res['uiPath']}, plan: {res['planPath']})"
@@ -1329,6 +1585,22 @@ def main() -> int:
             print(f"[9-SLICE META] {len(synced_meta)} texture .png.meta file(s) will be synced on live export:")
             for item in synced_meta:
                 print(f"  - {item['metaPath']}: {item['previous']} -> {item['slice9']}")
+    elif res.get("replaced"):
+        rr = res["rewireReport"]
+        rc = rr["rewiredCounts"]
+        print(
+            f"[REPLACE OK] Replaced {res['uiPath']} (assetId: {res['uiId']}, status: {res['status']}, "
+            f"entities: {res['entityCount']}, backup: {res.get('backupPath')})"
+        )
+        print(
+            f"  Rewired -> parentRegs={rc['parentRegistrations']}, childRegs={rc['childRegistrations']}, "
+            f"scripts={rc['ecaScriptsEntities']}, comps={rc['componentEntities']}, "
+            f"clickHandlers={rc['clickHandlerButtons']}, entityRefs={rc['entityRefsRemapped']} | "
+            f"Audit staleRegs={rr['audit']['staleRegistrationCount']}, brokenRefs={rr['audit']['brokenEntityRefCount']}"
+        )
+        print(f"  Rewire report: {res['rewireTodoPath']}")
+        if res.get("rollbackManifestPath"):
+            print(f"  Rollback manifest: {res['rollbackManifestPath']}")
     else:
         print(
             f"[EXPORT OK] Created & saved {res['uiPath']} (assetId: {res['uiId']}, "
@@ -1341,7 +1613,7 @@ def main() -> int:
             for item in synced_meta:
                 print(f"  - {item['metaPath']}: {item['previous']} -> {item['slice9']}")
 
-    if res["warnings"]:
+    if res.get("warnings"):
         print(f"Warnings ({len(res['warnings'])}):")
         for w in res["warnings"]:
             msg = w.get("message") if isinstance(w, dict) else str(w)

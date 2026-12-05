@@ -3881,6 +3881,158 @@ body.clean-mode #__px_safe_zones__ {
   box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.4);
 }
 
+.wb-export-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-export-link-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--px-accent);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.wb-export-link-btn:hover {
+  color: #ffffff;
+}
+
+.wb-export-path-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-export-path-row .wb-slice-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.wb-export-mcp-picker-row {
+  margin-top: 4px;
+}
+
+.wb-export-mcp-picker-row[hidden] {
+  display: none !important;
+}
+
+.wb-export-replace-banner {
+  padding: 9px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(251, 191, 36, 0.65);
+  background: rgba(120, 53, 15, 0.32);
+  color: #fef3c7;
+  font-size: 11px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-export-replace-banner[hidden] {
+  display: none !important;
+}
+
+.wb-export-replace-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wb-export-binding-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wb-export-bind-pill {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  font-size: 10px;
+  color: #fde68a;
+}
+
+.wb-export-lock-warn {
+  color: #fecaca;
+  font-weight: 600;
+}
+
+.wb-export-diff-box {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--px-workbench-border);
+  background: rgba(15, 20, 30, 0.72);
+  font-size: 11px;
+  max-height: 130px;
+  overflow-y: auto;
+}
+
+.wb-export-diff-box[hidden] {
+  display: none !important;
+}
+
+.wb-export-diff-box ul,
+.wb-export-unres-list {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  color: #fde68a;
+}
+
+.wb-export-diff-clean {
+  margin-top: 4px;
+  color: #86efac;
+}
+
+.wb-export-diff-err {
+  color: #fecaca;
+}
+
+.wb-btn--warn {
+  background: rgba(217, 119, 6, 0.9) !important;
+  border-color: rgba(251, 191, 36, 0.85) !important;
+  color: #ffffff !important;
+}
+
+.wb-btn--warn:hover {
+  background: rgba(245, 158, 11, 0.95) !important;
+}
+
+.wb-export-handoff-box {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: rgba(120, 53, 15, 0.28);
+  color: #fef3c7;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wb-export-handoff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wb-btn--copy {
+  background: rgba(37, 99, 235, 0.85) !important;
+  border-color: rgba(96, 165, 250, 0.85) !important;
+  color: #ffffff !important;
+}
+
 /* ==========================================================================
    Craftland Imported UI Primitives (.ui -> HTML)
    ========================================================================== */

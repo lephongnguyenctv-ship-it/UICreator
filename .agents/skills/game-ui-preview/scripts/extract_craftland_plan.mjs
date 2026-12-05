@@ -194,6 +194,19 @@ async function main() {
           views[0] ||
           null;
         const resolvedViewId = activeViewEl ? activeViewEl.getAttribute('data-ui-view') || 'main' : 'main';
+        const importedUi = (document.body && document.body.getAttribute('data-imported-ui') || '').trim() || null;
+
+        // Temporarily reveal Craftland inactive (.px-cl-inactive) nodes off-paint so RectTransform boxes measure accurately
+        const revealStyle = document.createElement('style');
+        revealStyle.id = '__px_extract_reveal__';
+        revealStyle.textContent = [
+          '.px-cl-inactive, [data-craftland-active="false"] { display: block !important; visibility: hidden !important; }',
+          '.px-cl-inactive.px-cl-text, [data-craftland-active="false"].px-cl-text { display: flex !important; visibility: hidden !important; }',
+          '.px-cl-inactive.px-cl-layout-grid, [data-craftland-active="false"].px-cl-layout-grid { display: grid !important; visibility: hidden !important; }',
+          '.px-cl-inactive.px-cl-layout-fill, [data-craftland-active="false"].px-cl-layout-fill { display: flex !important; visibility: hidden !important; }',
+        ].join('\n');
+        document.head.appendChild(revealStyle);
+        void canvas.offsetHeight;
 
         // Identify preview slug for saved ui-edits (merging optional ui-edits.json fallback under window.PIXELUI_EDITS)
         const pathParts = window.location.pathname.replace(/\\/g, '/').split('/').filter(Boolean);
@@ -289,6 +302,20 @@ async function main() {
           return false;
         }
 
+        function isCraftlandActive(el) {
+          if (!el || el.nodeType !== 1) return true;
+          return !(el.getAttribute('data-craftland-active') === 'false' || el.classList.contains('px-cl-inactive'));
+        }
+
+        function hasCraftlandInactiveAncestor(el) {
+          let cur = el;
+          while (cur && cur !== canvas) {
+            if (!isCraftlandActive(cur)) return true;
+            cur = cur.parentElement;
+          }
+          return false;
+        }
+
         function shouldSkipElement(el) {
           if (!el || el.nodeType !== 1) return true;
           if (isInternalOverlay(el)) return true;
@@ -297,12 +324,17 @@ async function main() {
           if (el.getAttribute('data-render-mode') === 'wireframe') return true;
           if (el.hasAttribute('data-ui-view') && activeViewEl && el !== activeViewEl) return true;
 
+          const isCraftlandNode = el.hasAttribute('data-craftland-id') || el.classList.contains('px-cl-node');
+          const inInactiveTree = hasCraftlandInactiveAncestor(el);
           const cs = getComputedStyle(el);
-          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.001) {
-            return true;
-          }
+          if (cs.display === 'none') return true;
+          if (cs.visibility === 'hidden' && !(isCraftlandNode || inInactiveTree)) return true;
+          if (parseFloat(cs.opacity || '1') <= 0.001 && !isCraftlandNode) return true;
+
           const r = el.getBoundingClientRect();
-          if (r.width < 0.5 || r.height < 0.5) return true;
+          if (r.width < 0.5 || r.height < 0.5) {
+            if (!(el.hasAttribute('data-ui-view') && el === activeViewEl)) return true;
+          }
           return false;
         }
 
@@ -388,6 +420,9 @@ async function main() {
           if (!el || el.tagName === 'IMG' || el.tagName === 'BUTTON') return false;
           if (el.hasAttribute('data-slice-id') || el.classList.contains('px-9slice') || el.classList.contains('px-sprite-box')) {
             return false;
+          }
+          if (el.getAttribute('data-craftland-type') === 'UITextEntity' || el.classList.contains('px-cl-text')) {
+            return true;
           }
           const hasDirectText = Array.from(el.childNodes).some(
             n => n.nodeType === 3 && n.textContent && n.textContent.trim().length > 0
@@ -844,11 +879,26 @@ async function main() {
         }
 
         const rootKey = 'root';
+        const rootSourceId =
+          activeViewEl && activeViewEl.getAttribute('data-craftland-id')
+            ? activeViewEl.getAttribute('data-craftland-id').trim()
+            : null;
+        const rootName =
+          activeViewEl && activeViewEl.getAttribute('data-craftland-name')
+            ? activeViewEl.getAttribute('data-craftland-name').trim()
+            : 'Root';
+        const rootSourceType =
+          activeViewEl && activeViewEl.getAttribute('data-craftland-type')
+            ? activeViewEl.getAttribute('data-craftland-type').trim()
+            : null;
         rawEntities.push({
           key: rootKey,
           parentKey: null,
           entityType: 'UIRootEntity',
-          name: 'Root',
+          name: rootName || 'Root',
+          sourceEntityId: rootSourceId,
+          sourceEntityType: rootSourceType,
+          activeSelf: true,
           priority: 0,
           alpha: 100,
           transform: {
@@ -883,11 +933,16 @@ async function main() {
             });
           }
 
+          const sourceEntityId = (el.getAttribute('data-craftland-id') || '').trim() || null;
+          const sourceEntityType = (el.getAttribute('data-craftland-type') || '').trim() || null;
+          const activeSelf = isCraftlandActive(el);
+
           const isBtn =
             el.tagName === 'BUTTON' ||
             el.classList.contains('px-btn') ||
             el.classList.contains('px-btn-square') ||
-            el.getAttribute('role') === 'button';
+            el.getAttribute('role') === 'button' ||
+            sourceEntityType === 'UIButtonEntity';
           const isText = isCompositeInlineTextElement(el);
           const spriteInfo = !isText ? resolveElementSpriteInfo(el, cs, cPath) : null;
 
@@ -938,6 +993,9 @@ async function main() {
               parentKey,
               entityType: unsupportedType,
               name,
+              sourceEntityId,
+              sourceEntityType,
+              activeSelf,
               priority,
               alpha,
               transform,
@@ -967,6 +1025,9 @@ async function main() {
               parentKey,
               entityType: 'UITextEntity',
               name,
+              sourceEntityId,
+              sourceEntityType,
+              activeSelf,
               priority,
               alpha,
               transform,
@@ -992,6 +1053,9 @@ async function main() {
               parentKey,
               entityType: 'UIButtonEntity',
               name,
+              sourceEntityId,
+              sourceEntityType,
+              activeSelf,
               priority,
               alpha: alphaPct,
               transform,
@@ -1032,6 +1096,9 @@ async function main() {
                 parentKey: nodeKey,
                 entityType: 'UITextEntity',
                 name: `${name}Txt`,
+                sourceEntityId: null,
+                sourceEntityType: null,
+                activeSelf,
                 priority: priorityCounter,
                 alpha: 100,
                 transform: {
@@ -1081,13 +1148,18 @@ async function main() {
             };
 
             // Alpha-cascade safety: if background has alpha < 100 and also has child entities,
-            // emit a UIEmptyEntity container (alpha 100) + first-child UIImageEntity for the background.
-            if (alphaPct < 100 && visibleKids.length > 0) {
+            // emit a UIEmptyEntity container (alpha 100) + first-child UIImageEntity for the background,
+            // UNLESS this node was imported directly as a Craftland UIImageEntity (keep 1:1 widget identity).
+            const preserveImportedImage = Boolean(sourceEntityId && sourceEntityType === 'UIImageEntity');
+            if (alphaPct < 100 && visibleKids.length > 0 && !preserveImportedImage) {
               rawEntities.push({
                 key: nodeKey,
                 parentKey,
                 entityType: 'UIEmptyEntity',
                 name,
+                sourceEntityId,
+                sourceEntityType,
+                activeSelf,
                 priority,
                 alpha: 100,
                 transform,
@@ -1099,6 +1171,9 @@ async function main() {
                 parentKey: nodeKey,
                 entityType: 'UIImageEntity',
                 name: `${name}Bg`,
+                sourceEntityId: null,
+                sourceEntityType: null,
+                activeSelf,
                 priority: priorityCounter,
                 alpha: alphaPct,
                 transform: {
@@ -1118,6 +1193,9 @@ async function main() {
                 parentKey,
                 entityType: 'UIImageEntity',
                 name,
+                sourceEntityId,
+                sourceEntityType,
+                activeSelf,
                 priority,
                 alpha: alphaPct,
                 transform,
@@ -1137,6 +1215,9 @@ async function main() {
             parentKey,
             entityType: 'UIEmptyEntity',
             name,
+            sourceEntityId,
+            sourceEntityType,
+            activeSelf,
             priority,
             alpha: alphaPct,
             transform,
@@ -1147,14 +1228,44 @@ async function main() {
           }
         }
 
-        const topChildren = Array.from(canvas.children);
-        for (let i = 0; i < topChildren.length; i++) {
-          walk(topChildren[i], rootKey, canvasRect, `root/${topChildren[i].tagName.toLowerCase()}[${i}]`);
+        try {
+          const topChildren = Array.from(canvas.children);
+          for (let i = 0; i < topChildren.length; i++) {
+            walk(topChildren[i], rootKey, canvasRect, `root/${topChildren[i].tagName.toLowerCase()}[${i}]`);
+          }
+        } finally {
+          if (revealStyle && revealStyle.parentNode) {
+            revealStyle.parentNode.removeChild(revealStyle);
+          }
+        }
+
+        // Flag duplicate sourceEntityId occurrences (e.g. copy-pasted HTML)
+        const sourceIdCounts = new Map();
+        for (const ent of rawEntities) {
+          if (ent.sourceEntityId) {
+            const list = sourceIdCounts.get(ent.sourceEntityId) || [];
+            list.push(ent);
+            sourceIdCounts.set(ent.sourceEntityId, list);
+          }
+        }
+        for (const [sid, list] of sourceIdCounts.entries()) {
+          if (list.length > 1) {
+            for (const ent of list) {
+              ent.sourceEntityIdAmbiguous = true;
+            }
+            warnings.push({
+              type: 'duplicate-craftland-id',
+              sourceEntityId: sid,
+              entities: list.map(e => e.name),
+              message: `Multiple elements share data-craftland-id="${sid}" (${list.map(e => e.name).join(', ')}); ID matching will treat this ID as ambiguous.`,
+            });
+          }
         }
 
         return {
           view: resolvedViewId,
           slug,
+          importedUi,
           canvas: { width: canvasW, height: canvasH },
           rawEntities,
           warnings,
@@ -1181,6 +1292,7 @@ async function main() {
       format: 'craftland-ui-entity-plan/v2',
       sourceHtml: pagePath.replace(/\\/g, '/'),
       slug: extracted.slug,
+      importedUi: extracted.importedUi || null,
       view: extracted.view,
       canvas: extracted.canvas,
       entityCount: entities.length,
