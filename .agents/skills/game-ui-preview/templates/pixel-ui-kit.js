@@ -23,6 +23,7 @@
 
   const state = {
     selectedEl: null,
+    selectedGizmoGeom: null,
     selectedResourceSliceId: null,
     inspectorMode: 'widget', // 'widget' | 'resource'
     activeEditorSliceAttr: 'data-slice-id',
@@ -1410,6 +1411,7 @@
     const canvas = document.getElementById('game-canvas');
     const layer = document.getElementById('__px_transform_gizmo__') || (isEditMode() && !isCleanMode() ? ensureTransformGizmoLayer() : null);
     if (!canvas || !layer) {
+      state.selectedGizmoGeom = null;
       if (canvas) canvas.classList.remove('has-gizmo');
       return;
     }
@@ -1423,6 +1425,7 @@
       !document.body.contains(el) ||
       !canvas.contains(el)
     ) {
+      state.selectedGizmoGeom = null;
       layer.classList.remove('is-active');
       layer.innerHTML = '';
       canvas.classList.remove('has-gizmo');
@@ -1430,10 +1433,14 @@
     }
 
     const parent = getTransformParent(el);
-    if (!parent) return;
+    if (!parent) {
+      state.selectedGizmoGeom = null;
+      return;
+    }
     const cRect = canvas.getBoundingClientRect();
     const pRect = parent.getBoundingClientRect();
     if (pRect.width <= 0 || pRect.height <= 0) {
+      state.selectedGizmoGeom = null;
       layer.classList.remove('is-active');
       layer.innerHTML = '';
       canvas.classList.remove('has-gizmo');
@@ -1441,7 +1448,10 @@
     }
 
     const tf = getWidgetTransformState(el);
-    if (!tf) return;
+    if (!tf) {
+      state.selectedGizmoGeom = null;
+      return;
+    }
 
     const zoom = getCanvasZoomFactor();
     const parentLeft = (pRect.left - cRect.left) / zoom;
@@ -1516,6 +1526,16 @@
         <div class="px-gizmo-handle" data-tf-handle="w"></div>
       </div>
     `;
+    state.selectedGizmoGeom = {
+      el,
+      boxLeft,
+      boxTop,
+      width: Math.max(1, Math.round(tf.width)),
+      height: Math.max(1, Math.round(tf.height)),
+      pivX,
+      pivY,
+      rotate: tf.rotate || 0,
+    };
     layer.classList.add('is-active');
     canvas.classList.add('has-gizmo');
   }
@@ -5717,34 +5737,152 @@
     }
 
     const canvas = document.getElementById('game-canvas');
-    function pickStudioElement(target) {
+    function isCanvasViewRoot(el) {
+      if (!el || el.nodeType !== 1) return true;
+      return el === canvas || el.hasAttribute('data-ui-view') || el.classList.contains('hud-base-layer');
+    }
+
+    function isCanvasSelectableWidget(el) {
+      if (!el || el.nodeType !== 1 || !canvas || !canvas.contains(el) || isCanvasViewRoot(el) || isInternalOverlayElement(el)) {
+        return false;
+      }
+      if (el.closest('#__verify_annotations__, #__px_transform_gizmo__, #__px_focus_zone__, #__px_safe_zones__')) {
+        return false;
+      }
+      if (el.classList.contains('px-cl-text-inner')) {
+        return false;
+      }
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') {
+        return false;
+      }
+      if (
+        el.matches(
+          '[data-craftland-name], [cname], .px-cl-node, .px-cl-empty, .px-cl-unsupported, .px-cl-text, [data-slice-id], [data-ui-role], button, a, img, .px-9slice, .px-sprite-box, .px-icon, .px-wire-box, .px-row, .px-stack, .px-grid, h1, h2, h3, h4, p'
+        )
+      ) {
+        return true;
+      }
+      if (getDirectText(el).length > 0) {
+        return true;
+      }
+      if (el.matches('div, section, header, footer, nav, main, aside')) {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      }
+      return false;
+    }
+
+    function getDirectWidgetBehind(topHit, clientX, clientY) {
+      if (!topHit || !canvas) return null;
+      if (Number.isFinite(clientX) && Number.isFinite(clientY) && typeof document.elementsFromPoint === 'function') {
+        const hits = document.elementsFromPoint(clientX, clientY);
+        let seenTop = false;
+        for (const hit of hits) {
+          if (!hit || !canvas.contains(hit) || isCanvasViewRoot(hit) || isInternalOverlayElement(hit)) {
+            continue;
+          }
+          const resolved = pickStudioElement(hit);
+          if (!resolved) continue;
+          if (resolved === topHit) {
+            seenTop = true;
+            continue;
+          }
+          if (seenTop) {
+            return resolved;
+          }
+        }
+        for (const hit of hits) {
+          if (!hit || !canvas.contains(hit) || isCanvasViewRoot(hit) || isInternalOverlayElement(hit)) {
+            continue;
+          }
+          const resolved = pickStudioElement(hit);
+          if (resolved && resolved !== topHit) {
+            return resolved;
+          }
+        }
+      }
+      return null;
+    }
+
+    function pickStudioElement(target, clientX, clientY) {
       if (
         !target ||
         typeof target.closest !== 'function' ||
         !canvas ||
         !canvas.contains(target) ||
-        target.closest('#__verify_annotations__, #__px_transform_gizmo__, #__px_focus_zone__')
+        target.closest('#__verify_annotations__, #__px_transform_gizmo__, #__px_focus_zone__, #__px_safe_zones__')
       ) {
         return null;
       }
+
+      const textHost = target.closest('.px-cl-text');
+      if (textHost && canvas.contains(textHost)) {
+        target = textHost;
+      }
+
       const btn = target.closest('button');
       if (btn && canvas.contains(btn)) {
         const btnSpriteEl = !btn.hasAttribute('data-ui-toggle') ? getButtonSpriteTargetEl(btn) : null;
         if (btnSpriteEl && btnSpriteEl !== btn && (target === btnSpriteEl || btnSpriteEl.contains(target))) {
           return btn;
         }
-        if (target.tagName === 'IMG' || target.hasAttribute('data-slice-id')) {
+        if (
+          target !== btn &&
+          (target.tagName === 'IMG' ||
+            target.hasAttribute('data-slice-id') ||
+            target.hasAttribute('data-craftland-name') ||
+            target.hasAttribute('cname') ||
+            target.classList.contains('px-cl-node')) &&
+          isCanvasSelectableWidget(target)
+        ) {
           return target;
         }
-        return btn;
+        return isCanvasSelectableWidget(btn) ? btn : null;
       }
-      if (getDirectText(target).length > 0) {
-        return target;
+
+      let cur = target;
+      while (cur && cur !== canvas) {
+        if (isCanvasSelectableWidget(cur)) {
+          return cur;
+        }
+        cur = cur.parentElement;
       }
-      const pickable = target.closest(
-        '[data-slice-id], [data-ui-role], button, a, .px-9slice, .px-sprite-box, .px-icon, .px-wire-box, h1, h2, h3, h4, p'
-      );
-      return pickable && canvas.contains(pickable) ? pickable : null;
+
+      if (Number.isFinite(clientX) && Number.isFinite(clientY) && typeof document.elementsFromPoint === 'function') {
+        const hits = document.elementsFromPoint(clientX, clientY);
+        for (const hit of hits) {
+          if (!hit || hit === target || !canvas.contains(hit) || isCanvasViewRoot(hit) || isInternalOverlayElement(hit)) {
+            continue;
+          }
+          const resolved = pickStudioElement(hit);
+          if (resolved) return resolved;
+        }
+      }
+
+      return null;
+    }
+
+    function isPointInSelectedGizmoBox(clientX, clientY) {
+      const el = state.selectedEl;
+      const g = state.selectedGizmoGeom;
+      if (!canvas || !el || !g || g.el !== el || !isEditMode() || state.inspectorMode !== 'widget') return false;
+      if (!document.body.contains(el) || !canvas.contains(el) || isCanvasViewRoot(el)) return false;
+      const cRect = canvas.getBoundingClientRect();
+      const zoom = getCanvasZoomFactor();
+      if (!zoom || cRect.width <= 0 || cRect.height <= 0) return false;
+      const cx = (clientX - cRect.left) / zoom;
+      const cy = (clientY - cRect.top) / zoom;
+      const pivotCanvasX = g.boxLeft + g.pivX * g.width;
+      const pivotCanvasY = g.boxTop + (1 - g.pivY) * g.height;
+      const dx = cx - pivotCanvasX;
+      const dy = cy - pivotCanvasY;
+      const rad = (-(g.rotate || 0) * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const lx = dx * cos - dy * sin + g.pivX * g.width;
+      const ly = dx * sin + dy * cos + (1 - g.pivY) * g.height;
+      return lx >= 0 && lx <= g.width && ly >= 0 && ly <= g.height;
     }
 
     function readInlineEditableText(targetEl) {
@@ -5865,6 +6003,8 @@
     let tfScrub = null;
     let suppressNextScrubClick = false;
     let suppressNextCanvasClick = false;
+    let lastCanvasPick = null;
+    const SAME_SPOT_PX = 6;
 
     if (canvas) {
       canvas.addEventListener(
@@ -5883,8 +6023,21 @@
           if (state.inlineEdit && (target === state.inlineEdit.targetEl || state.inlineEdit.targetEl.contains(target))) {
             return;
           }
-          const pickable = pickStudioElement(target);
-          if (!pickable) return;
+          const topHit = pickStudioElement(target, evt.clientX, evt.clientY);
+          if (!topHit) return;
+
+          const directBehind = getDirectWidgetBehind(topHit, evt.clientX, evt.clientY);
+          const isSameSpot = Boolean(
+            lastCanvasPick &&
+              lastCanvasPick.topHit === topHit &&
+              Math.hypot(evt.clientX - lastCanvasPick.x, evt.clientY - lastCanvasPick.y) <= SAME_SPOT_PX
+          );
+          const isTextDblClick = evt.detail >= 2 && Boolean(getEditableTextInfo(topHit));
+          let nextPick = topHit;
+          if (isSameSpot && directBehind && !isTextDblClick) {
+            nextPick = state.selectedEl === topHit ? directBehind : topHit;
+          }
+          lastCanvasPick = { x: evt.clientX, y: evt.clientY, topHit };
 
           if (!isEditMode() && evt.shiftKey) {
             setRenderMode('edit');
@@ -5892,7 +6045,7 @@
           evt.preventDefault();
           evt.stopPropagation();
           evt.stopImmediatePropagation();
-          selectElement(pickable);
+          selectElement(nextPick);
         },
         true
       );
@@ -5906,8 +6059,8 @@
           if (state.inlineEdit && (target === state.inlineEdit.targetEl || state.inlineEdit.targetEl.contains(target))) {
             return;
           }
-          const pickable = pickStudioElement(target);
-          if (!pickable) return;
+          const pickable = pickStudioElement(target, evt.clientX, evt.clientY);
+          if (!pickable || !getEditableTextInfo(pickable)) return;
           evt.preventDefault();
           evt.stopPropagation();
           evt.stopImmediatePropagation();
@@ -7460,7 +7613,7 @@
         return;
       }
 
-      if (!isEditMode()) return;
+      if (!isEditMode() || evt.button !== 0) return;
 
       const resizeHandle = evt.target.closest('.px-gizmo-handle[data-tf-handle]');
       if (resizeHandle && state.selectedEl) {
@@ -7513,19 +7666,26 @@
         return;
       }
 
-      const dragTarget = pickStudioElement(evt.target);
+      let dragTarget = null;
+      if (state.selectedEl && canvas && canvas.contains(evt.target) && isPointInSelectedGizmoBox(evt.clientX, evt.clientY)) {
+        dragTarget = state.selectedEl;
+      } else {
+        dragTarget = pickStudioElement(evt.target, evt.clientX, evt.clientY);
+      }
       if (dragTarget) {
         const tf = getWidgetTransformState(dragTarget);
-        tfDrag = {
-          kind: 'move',
-          el: dragTarget,
-          started: false,
-          startClientX: evt.clientX,
-          startClientY: evt.clientY,
-          zoom: getCanvasZoomFactor(),
-          startPosX: tf.posX,
-          startPosY: tf.posY,
-        };
+        if (tf) {
+          tfDrag = {
+            kind: 'move',
+            el: dragTarget,
+            started: false,
+            startClientX: evt.clientX,
+            startClientY: evt.clientY,
+            zoom: getCanvasZoomFactor(),
+            startPosX: tf.posX,
+            startPosY: tf.posY,
+          };
+        }
       }
     });
 

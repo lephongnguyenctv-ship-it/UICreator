@@ -1436,15 +1436,25 @@ body.mode-edit #game-canvas .px-9slice,
 body.mode-edit #game-canvas .px-sprite-box,
 body.mode-edit #game-canvas .px-icon,
 body.mode-edit #game-canvas .px-wire-box,
+body.mode-edit #game-canvas .px-cl-node,
+body.mode-edit #game-canvas .px-cl-empty,
+body.mode-edit #game-canvas .px-cl-text,
+body.mode-edit #game-canvas .px-cl-unsupported,
+body.mode-edit #game-canvas .px-row,
+body.mode-edit #game-canvas .px-stack,
+body.mode-edit #game-canvas .px-grid,
 body.mode-edit #game-canvas button,
 body.mode-edit #game-canvas a,
+body.mode-edit #game-canvas img,
 body.mode-edit #game-canvas h1,
 body.mode-edit #game-canvas h2,
 body.mode-edit #game-canvas h3,
 body.mode-edit #game-canvas h4,
 body.mode-edit #game-canvas p,
 body.mode-edit #game-canvas [data-slice-id],
-body.mode-edit #game-canvas [data-ui-role] {
+body.mode-edit #game-canvas [data-ui-role],
+body.mode-edit #game-canvas [data-craftland-name],
+body.mode-edit #game-canvas [cname] {
   pointer-events: auto !important;
 }
 
