@@ -4670,6 +4670,11 @@
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
 
+    document.querySelectorAll('[data-wb-mode-select]').forEach(sel => {
+      if (sel.value !== normalized) sel.value = normalized;
+      sel.setAttribute('data-active-mode', normalized);
+    });
+
     const isClean = isCleanMode();
     if (!isClean) {
       setStudioPanels(isEdit);
@@ -4733,6 +4738,13 @@
         btn.classList.toggle('is-active', active);
       }
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
+    document.querySelectorAll('[data-wb-view-select]').forEach(sel => {
+      if (sel.value !== stateId) {
+        const hasOpt = Array.from(sel.options || []).some(o => o.value === stateId);
+        if (hasOpt) sel.value = stateId;
+      }
     });
 
     flushPendingTransforms();
@@ -5121,15 +5133,6 @@
     const selectEl = document.querySelector('[data-wb-canvas-res]');
     if (selectEl && selectEl.value !== key) {
       selectEl.value = key;
-    }
-
-    const badgeEl = document.querySelector('.workbench-title .workbench-badge');
-    if (badgeEl) {
-      const profile = document.body && document.body.getAttribute('data-ui-profile');
-      badgeEl.textContent =
-        profile === 'craftland'
-          ? `Craftland ${preset.w}×${preset.h}`
-          : `${preset.w}×${preset.h} UI Preview`;
     }
 
     updateCanvasFitZoom(true);
@@ -5759,6 +5762,20 @@
     const titleBar = document.querySelector('.workbench-bar .workbench-title');
     if (!titleBar) return;
 
+    // Remove redundant page title text and canvas dimension badge (UI switcher + Canvas selector cover both)
+    Array.from(titleBar.childNodes).forEach(node => {
+      if (node.nodeType === 3) {
+        node.remove();
+        return;
+      }
+      if (node.nodeType === 1) {
+        if (node.matches('[data-wb-hub-link], .wb-ui-switcher') || node.querySelector('#wb-ui-select')) {
+          return;
+        }
+        node.remove();
+      }
+    });
+
     if (!titleBar.querySelector('[data-wb-hub-link]')) {
       const hubLink = document.createElement('a');
       hubLink.className = 'wb-btn wb-hub-link';
@@ -6195,21 +6212,92 @@
     const canvas = document.getElementById('game-canvas');
     if (!stage || !canvas) return;
 
-    // Ensure Mode toolbar has Wireframe | Edit UI | Interactive (no extra row of studio buttons)
-    const modeBtn = document.querySelector('.workbench-controls [data-wb-mode]');
-    const modeGroup = modeBtn && modeBtn.closest('.wb-group');
-    if (modeGroup) {
-      const finalBtn = modeGroup.querySelector('[data-wb-mode="final"]') || modeGroup.querySelector('[data-wb-mode="interactive"]');
-      if (finalBtn && finalBtn.textContent.trim() === 'Final UI') {
-        finalBtn.textContent = 'Interactive';
+    // Ensure Mode toolbar control is a compact dropdown (Wireframe / Edit UI / Interactive)
+    let modeSelect = document.querySelector('.workbench-controls [data-wb-mode-select]');
+    const legacyModeBtns = Array.from(document.querySelectorAll('.workbench-controls [data-wb-mode]'));
+    if (!modeSelect && legacyModeBtns.length) {
+      const modeGroup = legacyModeBtns[0].closest('.wb-group');
+      if (modeGroup) {
+        const activeBtn = legacyModeBtns.find(b => b.classList.contains('is-active'));
+        const rawActive = activeBtn ? String(activeBtn.getAttribute('data-wb-mode') || '').toLowerCase() : 'final';
+        const initialModeVal = rawActive === 'wireframe' ? 'wireframe' : rawActive === 'edit' ? 'edit' : 'final';
+
+        modeSelect = document.createElement('select');
+        modeSelect.id = 'wb-mode-select';
+        modeSelect.className = 'wb-select wb-mode-select';
+        modeSelect.setAttribute('data-wb-mode-select', '');
+        modeSelect.setAttribute('aria-label', 'Render Mode');
+        modeSelect.innerHTML =
+          '<option value="wireframe">Wireframe</option>' +
+          '<option value="edit">Edit UI</option>' +
+          '<option value="final">Interactive</option>';
+        modeSelect.value = initialModeVal;
+
+        const labelEl = modeGroup.querySelector('.wb-label');
+        if (labelEl && labelEl.tagName.toLowerCase() !== 'label') {
+          const newLabel = document.createElement('label');
+          newLabel.className = labelEl.className;
+          newLabel.setAttribute('for', 'wb-mode-select');
+          newLabel.textContent = labelEl.textContent || 'Mode';
+          labelEl.replaceWith(newLabel);
+        } else if (labelEl) {
+          labelEl.setAttribute('for', 'wb-mode-select');
+        }
+
+        legacyModeBtns.forEach(b => b.remove());
+        modeGroup.appendChild(modeSelect);
       }
-      if (!modeGroup.querySelector('[data-wb-mode="edit"]') && finalBtn) {
-        const editBtn = document.createElement('button');
-        editBtn.className = 'wb-btn';
-        editBtn.setAttribute('data-wb-mode', 'edit');
-        editBtn.textContent = 'Edit UI';
-        modeGroup.insertBefore(editBtn, finalBtn);
+    }
+    if (modeSelect && !modeSelect.dataset.wbBound) {
+      modeSelect.dataset.wbBound = '1';
+      modeSelect.addEventListener('change', () => setRenderMode(modeSelect.value));
+    }
+
+    // Ensure View toolbar control is a compact dropdown (preserving in-canvas [data-ui-state-trigger] buttons)
+    let viewSelect = document.querySelector('.workbench-controls [data-wb-view-select]');
+    const legacyViewBtns = Array.from(document.querySelectorAll('.workbench-controls [data-ui-state-trigger]'));
+    if (!viewSelect && legacyViewBtns.length) {
+      const viewGroup = legacyViewBtns[0].closest('.wb-group');
+      if (viewGroup) {
+        viewSelect = document.createElement('select');
+        viewSelect.id = 'wb-view-select';
+        viewSelect.className = 'wb-select wb-view-select';
+        viewSelect.setAttribute('data-wb-view-select', '');
+        viewSelect.setAttribute('aria-label', 'Switch UI View');
+
+        let selectedVal = '';
+        legacyViewBtns.forEach(btn => {
+          const val = (btn.getAttribute('data-ui-state-trigger') || '').trim();
+          if (!val) return;
+          const opt = document.createElement('option');
+          opt.value = val;
+          opt.textContent = btn.textContent.trim() || val;
+          if (btn.classList.contains('is-active')) {
+            opt.selected = true;
+            selectedVal = val;
+          }
+          viewSelect.appendChild(opt);
+        });
+        if (selectedVal) viewSelect.value = selectedVal;
+
+        const labelEl = viewGroup.querySelector('.wb-label');
+        if (labelEl && labelEl.tagName.toLowerCase() !== 'label') {
+          const newLabel = document.createElement('label');
+          newLabel.className = labelEl.className;
+          newLabel.setAttribute('for', 'wb-view-select');
+          newLabel.textContent = labelEl.textContent || 'View';
+          labelEl.replaceWith(newLabel);
+        } else if (labelEl) {
+          labelEl.setAttribute('for', 'wb-view-select');
+        }
+
+        legacyViewBtns.forEach(b => b.remove());
+        viewGroup.appendChild(viewSelect);
       }
+    }
+    if (viewSelect && !viewSelect.dataset.wbBound) {
+      viewSelect.dataset.wbBound = '1';
+      viewSelect.addEventListener('change', () => setState(viewSelect.value));
     }
 
     // Inject mobile HUD Designer Tools (Craftland Canvas Resolution, Safe Zones, Focus Zone, L10n Stress, Custom Backdrop, HUD Budget, Export .ui)
@@ -6492,7 +6580,7 @@
 
     document
       .querySelectorAll(
-        '.workbench-controls [data-wb-scene], .workbench-controls [data-wb-behavior], .workbench-controls [data-wb-debug], .workbench-controls [data-wb-manifest], .workbench-controls [data-wb-resources]'
+        '.workbench-controls [data-wb-scale], .workbench-controls [data-wb-scene], .workbench-controls [data-wb-behavior], .workbench-controls [data-wb-debug], .workbench-controls [data-wb-manifest], .workbench-controls [data-wb-resources]'
       )
       .forEach(btn => {
         const grp = btn.closest('.wb-group');
@@ -10977,10 +11065,12 @@
     const sceneParam = params.get('scene');
     if (sceneParam) setScene(sceneParam);
 
+    const modeSelect = document.querySelector('[data-wb-mode-select]');
     const activeModeBtn = document.querySelector('[data-wb-mode].is-active');
     const initialMode =
       params.get('mode') ||
       (document.body && document.body.getAttribute('data-default-mode')) ||
+      (modeSelect && modeSelect.value) ||
       (activeModeBtn && activeModeBtn.getAttribute('data-wb-mode')) ||
       'final';
     setRenderMode(initialMode);

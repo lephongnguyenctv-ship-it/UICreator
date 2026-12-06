@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 from pathlib import Path
 import shutil
 import sys
@@ -25,28 +26,23 @@ STARTER_HTML = """<!DOCTYPE html>
 </head>
 <body data-catalog-base="{catalog_rel}" data-default-mode="{default_mode}"{profile_attrs}>
   <header class="workbench-bar">
-    <div class="workbench-title">
-      <span>{title}</span>
-      <span class="workbench-badge">{canvas_badge}</span>
-    </div>
+    <div class="workbench-title" data-ui-title="{title_attr}"></div>
     <div class="workbench-controls">
       <div class="wb-group">
-        <span class="wb-label">Mode</span>
-        <button class="wb-btn{wire_active}" data-wb-mode="wireframe">Wireframe</button>
-        <button class="wb-btn" data-wb-mode="edit">Edit UI</button>
-        <button class="wb-btn{final_active}" data-wb-mode="final">Interactive</button>
+        <label class="wb-label" for="wb-mode-select">Mode</label>
+        <select id="wb-mode-select" class="wb-select wb-mode-select" data-wb-mode-select aria-label="Render Mode">
+          <option value="wireframe"{wire_selected}>Wireframe</option>
+          <option value="edit">Edit UI</option>
+          <option value="final"{final_selected}>Interactive</option>
+        </select>
       </div>
       <div class="wb-group">
-        <span class="wb-label">View</span>
-        <button class="wb-btn is-active" data-ui-state-trigger="main">Main</button>
+        <label class="wb-label" for="wb-view-select">View</label>
+        <select id="wb-view-select" class="wb-select wb-view-select" data-wb-view-select aria-label="Switch UI View">
+          <option value="main" selected>Main</option>
+        </select>
       </div>
       <!-- Optional contextual edge-case State group belongs here in .workbench-controls (never inside #game-canvas) -->
-      <div class="wb-group">
-        <span class="wb-label">Scale</span>
-        <button class="wb-btn" data-wb-scale="2">2x</button>
-        <button class="wb-btn is-active" data-wb-scale="3">3x</button>
-        <button class="wb-btn" data-wb-scale="4">4x</button>
-      </div>
     </div>
   </header>
 
@@ -137,22 +133,19 @@ def scaffold_preview(
     default_mode = "wireframe" if mode == "wireframe" else "final"
     if profile == "craftland":
         profile_attrs = ' data-ui-profile="craftland" data-default-res="1500x750"'
-        canvas_badge = "Craftland Mobile UI (1500×750)"
     else:
         profile_attrs = ""
-        canvas_badge = "1280×720 Pixel UI Preview"
 
     if force or not index_path.exists():
         index_path.write_text(
             STARTER_HTML.format(
                 title=title,
+                title_attr=html.escape(title, quote=True),
                 catalog_rel=rel_catalog,
                 default_mode=default_mode,
                 profile_attrs=profile_attrs,
-                canvas_badge=canvas_badge,
-                wire_active=" is-active" if default_mode == "wireframe" else "",
-                final_active=" is-active" if default_mode == "final" else "",
-                behavior_active=" is-active" if default_mode == "wireframe" else "",
+                wire_selected=" selected" if default_mode == "wireframe" else "",
+                final_selected=" selected" if default_mode == "final" else "",
                 behavior_open=" is-open" if default_mode == "wireframe" else "",
             ),
             encoding="utf-8",

@@ -140,6 +140,7 @@ class _PreviewHTMLParser(HTMLParser):
         self.default_mode = "final"
         self.views: list[str] = []
         self.wb_trigger_labels: dict[str, str] = {}
+        self.in_wb_view_select = False
         self._active_trigger_id: str | None = None
         self._active_trigger_parts: list[str] = []
         self.slice_ids: set[str] = set()
@@ -166,10 +167,22 @@ class _PreviewHTMLParser(HTMLParser):
                 self.in_wb_title_span = True
         elif "workbench-title" in classes:
             self.wb_title_depth = 1
+            data_title = attr_map.get("data-ui-title", "").strip()
+            if data_title and not self.found_wb_title:
+                self.wb_title_parts = [data_title]
+                self.found_wb_title = True
 
         view_id = attr_map.get("data-ui-view", "").strip()
         if view_id and view_id not in self.views:
             self.views.append(view_id)
+
+        if tag_l == "select" and "data-wb-view-select" in attr_map:
+            self.in_wb_view_select = True
+        elif self.in_wb_view_select and tag_l == "option":
+            opt_val = attr_map.get("value", "").strip()
+            if opt_val and opt_val not in self.wb_trigger_labels:
+                self._active_trigger_id = opt_val
+                self._active_trigger_parts = []
 
         trigger_id = attr_map.get("data-ui-state-trigger", "").strip()
         if trigger_id and "wb-btn" in classes and trigger_id not in self.wb_trigger_labels:
@@ -194,7 +207,10 @@ class _PreviewHTMLParser(HTMLParser):
         if self.wb_title_depth > 0:
             self.wb_title_depth -= 1
 
-        if self._active_trigger_id is not None and tag_l in ("button", "a", "span"):
+        if tag_l == "select" and self.in_wb_view_select:
+            self.in_wb_view_select = False
+
+        if self._active_trigger_id is not None and tag_l in ("button", "a", "span", "option"):
             label = re.sub(r"\s+", " ", "".join(self._active_trigger_parts)).strip()
             if label:
                 self.wb_trigger_labels[self._active_trigger_id] = label
