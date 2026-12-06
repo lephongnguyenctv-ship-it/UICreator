@@ -736,6 +736,8 @@ def apply_ui_edits_in_place(previews_root: Path, slug: str, edits_payload: dict[
     raw_labels = edits_payload.get("labelEdits") if isinstance(edits_payload, dict) else {}
     raw_images = edits_payload.get("imageEdits") if isinstance(edits_payload, dict) else {}
     raw_orders = edits_payload.get("orderEdits") if isinstance(edits_payload, dict) else {}
+    raw_names = edits_payload.get("nameEdits") if isinstance(edits_payload, dict) else {}
+    raw_ops = edits_payload.get("structureOps") if isinstance(edits_payload, dict) else []
 
     clean_text: dict[str, str] = {}
     if isinstance(raw_text, dict):
@@ -913,6 +915,86 @@ def apply_ui_edits_in_place(previews_root: Path, slug: str, edits_payload: dict[
             if cleaned_perm:
                 clean_orders[parent_key.strip()] = cleaned_perm
 
+    clean_names: dict[str, str] = {}
+    if isinstance(raw_names, dict):
+        for k, v in raw_names.items():
+            if not isinstance(k, str) or not k.strip() or not isinstance(v, str):
+                continue
+            val = v.strip()[:120]
+            if val:
+                clean_names[k.strip()] = val
+
+    create_types = ("UIEmptyEntity", "UIImageEntity", "UITextEntity", "UIButtonEntity")
+    wrap_types = ("UIEmptyEntity", "UIImageEntity", "UIButtonEntity")
+    clean_ops: list[dict[str, Any]] = []
+    if isinstance(raw_ops, list):
+        for op_obj in raw_ops:
+            if not isinstance(op_obj, dict):
+                continue
+            op_name = str(op_obj.get("op") or "").strip()
+            if op_name == "create":
+                node_id = str(op_obj.get("id") or "").strip()
+                parent_key = str(op_obj.get("parentKey") or "").strip()
+                entity_type = str(op_obj.get("entityType") or "").strip()
+                if not node_id or not parent_key or entity_type not in create_types:
+                    continue
+                entry: dict[str, Any] = {
+                    "op": "create",
+                    "id": node_id,
+                    "parentKey": parent_key,
+                    "entityType": entity_type,
+                }
+                if isinstance(op_obj.get("name"), str) and op_obj["name"].strip():
+                    entry["name"] = op_obj["name"].strip()[:120]
+                if isinstance(op_obj.get("sliceId"), str) and op_obj["sliceId"].strip():
+                    entry["sliceId"] = op_obj["sliceId"].strip()[:160]
+                if isinstance(op_obj.get("text"), str):
+                    entry["text"] = op_obj["text"][:2000]
+                idx_val = op_obj.get("index")
+                if isinstance(idx_val, int) and not isinstance(idx_val, bool) and idx_val >= 0:
+                    entry["index"] = idx_val
+                clean_ops.append(entry)
+            elif op_name == "wrap":
+                node_id = str(op_obj.get("id") or "").strip()
+                target_key = str(op_obj.get("targetKey") or "").strip()
+                entity_type = str(op_obj.get("entityType") or "").strip()
+                if not node_id or not target_key or entity_type not in wrap_types:
+                    continue
+                entry = {
+                    "op": "wrap",
+                    "id": node_id,
+                    "targetKey": target_key,
+                    "entityType": entity_type,
+                }
+                if isinstance(op_obj.get("name"), str) and op_obj["name"].strip():
+                    entry["name"] = op_obj["name"].strip()[:120]
+                if isinstance(op_obj.get("sliceId"), str) and op_obj["sliceId"].strip():
+                    entry["sliceId"] = op_obj["sliceId"].strip()[:160]
+                clean_ops.append(entry)
+            elif op_name == "move":
+                target_key = str(op_obj.get("targetKey") or "").strip()
+                parent_key = str(op_obj.get("parentKey") or "").strip()
+                position = str(op_obj.get("position") or "").strip()
+                if not target_key or not parent_key or position not in ("before", "after", "inside"):
+                    continue
+                ref_key = str(op_obj.get("refKey") or "").strip() or None
+                if position in ("before", "after") and not ref_key:
+                    continue
+                clean_ops.append(
+                    {
+                        "op": "move",
+                        "targetKey": target_key,
+                        "parentKey": parent_key,
+                        "position": position,
+                        "refKey": ref_key,
+                    }
+                )
+            elif op_name == "delete":
+                target_key = str(op_obj.get("targetKey") or "").strip()
+                if not target_key:
+                    continue
+                clean_ops.append({"op": "delete", "targetKey": target_key})
+
     normalized: dict[str, Any] = {
         "textEdits": clean_text,
         "spriteEdits": clean_sprites,
@@ -927,6 +1009,10 @@ def apply_ui_edits_in_place(previews_root: Path, slug: str, edits_payload: dict[
         normalized["imageEdits"] = clean_images
     if clean_orders:
         normalized["orderEdits"] = clean_orders
+    if clean_names:
+        normalized["nameEdits"] = clean_names
+    if clean_ops:
+        normalized["structureOps"] = clean_ops
 
     edits_json_path = target_dir / "ui-edits.json"
     edits_json_path.write_text(json.dumps(normalized, indent=2) + "\n", encoding="utf-8")

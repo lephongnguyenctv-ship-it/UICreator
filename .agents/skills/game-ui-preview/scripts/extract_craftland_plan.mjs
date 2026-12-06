@@ -208,6 +208,16 @@ async function main() {
         document.head.appendChild(revealStyle);
         void canvas.offsetHeight;
 
+        if (
+          window.PixelUI &&
+          typeof window.PixelUI.applyExternalUiEdits === 'function' &&
+          diskUiEditsFallback &&
+          Object.keys(diskUiEditsFallback).length > 0
+        ) {
+          window.PixelUI.applyExternalUiEdits(diskUiEditsFallback);
+          void canvas.offsetHeight;
+        }
+
         // Identify preview slug for saved ui-edits (merging optional ui-edits.json fallback under window.PIXELUI_EDITS)
         const pathParts = window.location.pathname.replace(/\\/g, '/').split('/').filter(Boolean);
         const slug = pathParts.length >= 2 ? pathParts[pathParts.length - 2] : 'default';
@@ -238,7 +248,8 @@ async function main() {
             el.id === '__px_transform_gizmo__' ||
             el.id === '__px_hover_highlight__' ||
             el.id === '__px_focus_zone__' ||
-            el.id === '__px_safe_zones__'
+            el.id === '__px_safe_zones__' ||
+            el.id === '__px_drop_target__'
           ) {
             return true;
           }
@@ -264,31 +275,38 @@ async function main() {
         })(canvas, '');
 
         // Apply saved Hierarchy Tree sibling orderEdits so DOM order & Craftland priority match the Workbench
-        for (const [parentPath, perm] of Object.entries(orderEdits || {})) {
-          if (!Array.isArray(perm) || perm.length === 0) continue;
-          const parentEl = parentPath === '__canvas__' ? canvas : origPathToEl.get(parentPath);
-          if (!parentEl) continue;
-          const origKids = origKidsMap.get(parentEl) || [];
-          if (!origKids.length) continue;
-          const ordered = [];
-          const seen = new Set();
-          for (const rawIdx of perm) {
-            const n = parseInt(rawIdx, 10);
-            if (Number.isFinite(n) && n >= 0 && n < origKids.length && !seen.has(n)) {
-              seen.add(n);
-              ordered.push(origKids[n]);
+        const alreadyAppliedByKit = Boolean(
+          window.PixelUI &&
+            typeof window.PixelUI.hasAppliedUiEdits === 'function' &&
+            window.PixelUI.hasAppliedUiEdits()
+        );
+        if (!alreadyAppliedByKit) {
+          for (const [parentPath, perm] of Object.entries(orderEdits || {})) {
+            if (!Array.isArray(perm) || perm.length === 0) continue;
+            const parentEl = parentPath === '__canvas__' ? canvas : origPathToEl.get(parentPath);
+            if (!parentEl) continue;
+            const origKids = origKidsMap.get(parentEl) || [];
+            if (!origKids.length) continue;
+            const ordered = [];
+            const seen = new Set();
+            for (const rawIdx of perm) {
+              const n = parseInt(rawIdx, 10);
+              if (Number.isFinite(n) && n >= 0 && n < origKids.length && !seen.has(n)) {
+                seen.add(n);
+                ordered.push(origKids[n]);
+              }
             }
+            origKids.forEach((child, idx) => {
+              if (!seen.has(idx)) ordered.push(child);
+            });
+            const overlays = Array.from(parentEl.children).filter(c => isDomPathOverlay(c));
+            ordered.forEach(child => {
+              if (child.parentElement === parentEl) parentEl.appendChild(child);
+            });
+            overlays.forEach(ov => {
+              if (ov.parentElement === parentEl) parentEl.appendChild(ov);
+            });
           }
-          origKids.forEach((child, idx) => {
-            if (!seen.has(idx)) ordered.push(child);
-          });
-          const overlays = Array.from(parentEl.children).filter(c => isDomPathOverlay(c));
-          ordered.forEach(child => {
-            if (child.parentElement === parentEl) parentEl.appendChild(child);
-          });
-          overlays.forEach(ov => {
-            if (ov.parentElement === parentEl) parentEl.appendChild(ov);
-          });
         }
 
         function isInternalOverlay(el) {
@@ -340,6 +358,8 @@ async function main() {
 
         function getCanvasPath(el) {
           if (!el || !canvas.contains(el) || el === canvas || isDomPathOverlay(el)) return '';
+          const stamped = el.getAttribute && el.getAttribute('data-wb-path');
+          if (stamped) return stamped;
           const cached = origPathMap.get(el);
           if (cached) return cached;
           const parts = [];
