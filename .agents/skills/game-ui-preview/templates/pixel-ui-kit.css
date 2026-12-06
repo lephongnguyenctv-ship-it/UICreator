@@ -3542,6 +3542,29 @@ body.mode-interactive .px-btn-passthrough {
   background: #2b2316;
 }
 
+.wb-select option {
+  background: #141821;
+  color: var(--px-workbench-text);
+}
+
+.wb-mode-select[data-active-mode="wireframe"] {
+  background: #1e3a8a;
+  border-color: #60a5fa;
+  color: #eff6ff;
+}
+
+.wb-mode-select[data-active-mode="edit"] {
+  background: #0f4c6c;
+  border-color: #38bdf8;
+  color: #f0f9ff;
+}
+
+.wb-mode-select[data-active-mode="final"] {
+  background: #2a3a22;
+  border-color: var(--px-good);
+  color: #f4ffe8;
+}
+
 #__px_safe_zones__ {
   position: absolute;
   inset: 0;

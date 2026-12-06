@@ -1316,26 +1316,21 @@ def compile_ui_tree_to_html(
 </head>
 <body data-catalog-base="{html.escape(catalog_rel, quote=True)}" data-default-mode="final" data-ui-profile="craftland" data-default-res="{canvas_w}x{canvas_h}" data-imported-ui="{html.escape(source_label, quote=True)}">
   <header class="workbench-bar">
-    <div class="workbench-title">
-      <span>{html.escape(title)}</span>
-      <span class="workbench-badge">Craftland UI ({canvas_w}×{canvas_h})</span>
-    </div>
+    <div class="workbench-title" data-ui-title="{html.escape(title, quote=True)}"></div>
     <div class="workbench-controls">
       <div class="wb-group">
-        <span class="wb-label">Mode</span>
-        <button class="wb-btn" data-wb-mode="wireframe">Wireframe</button>
-        <button class="wb-btn" data-wb-mode="edit">Edit UI</button>
-        <button class="wb-btn is-active" data-wb-mode="final">Interactive</button>
+        <label class="wb-label" for="wb-mode-select">Mode</label>
+        <select id="wb-mode-select" class="wb-select wb-mode-select" data-wb-mode-select aria-label="Render Mode">
+          <option value="wireframe">Wireframe</option>
+          <option value="edit">Edit UI</option>
+          <option value="final" selected>Interactive</option>
+        </select>
       </div>
       <div class="wb-group">
-        <span class="wb-label">View</span>
-        <button class="wb-btn is-active" data-ui-state-trigger="main">Main</button>
-      </div>
-      <div class="wb-group">
-        <span class="wb-label">Scale</span>
-        <button class="wb-btn" data-wb-scale="2">2x</button>
-        <button class="wb-btn is-active" data-wb-scale="3">3x</button>
-        <button class="wb-btn" data-wb-scale="4">4x</button>
+        <label class="wb-label" for="wb-view-select">View</label>
+        <select id="wb-view-select" class="wb-select wb-view-select" data-wb-view-select aria-label="Switch UI View">
+          <option value="main" selected>Main</option>
+        </select>
       </div>
     </div>
   </header>
