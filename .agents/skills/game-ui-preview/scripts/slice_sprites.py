@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -718,6 +719,63 @@ def _clean_clamped_number(val: Any, lo: float, hi: float, default: float, decima
     return int(rounded) if rounded.is_integer() else rounded
 
 
+def delete_ui_previews(
+    previews_root: Path,
+    catalog_dir: Path,
+    slugs: list[str],
+) -> dict[str, Any]:
+    """Safely delete one or more UI preview directories inside previews_root."""
+    resolved_previews = previews_root.resolve()
+    deleted: list[str] = []
+    errors: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    for raw_slug in slugs:
+        slug = str(raw_slug or "").strip()
+        if not slug or slug in seen:
+            continue
+        seen.add(slug)
+
+        if (
+            "/" in slug
+            or "\\" in slug
+            or ".." in slug
+            or slug.startswith(".")
+            or slug.startswith("_")
+        ):
+            errors.append({"slug": slug, "error": f"Invalid preview slug: {slug!r}"})
+            continue
+
+        target_dir = (resolved_previews / slug).resolve()
+        if target_dir.parent != resolved_previews:
+            errors.append({"slug": slug, "error": f"Path escapes previews root: {slug!r}"})
+            continue
+
+        if not target_dir.is_dir() or not (target_dir / "index.html").is_file():
+            errors.append({"slug": slug, "error": f"Preview folder not found: {slug!r}"})
+            continue
+
+        try:
+            shutil.rmtree(target_dir)
+            deleted.append(slug)
+        except OSError as exc:
+            errors.append({"slug": slug, "error": f"Failed to delete {slug!r}: {exc}"})
+
+    if deleted:
+        marker = catalog_dir.resolve() / ".templates_seeded"
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            if not marker.exists():
+                marker.write_text("seeded\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    return {
+        "deleted": deleted,
+        "errors": errors,
+    }
+
+
 def apply_ui_edits_in_place(previews_root: Path, slug: str, edits_payload: dict[str, Any]) -> dict[str, Any]:
     """Persist per-preview text, sprite, transform, label, and image edits to previews/<slug>/ui-edits.json and ui-edits.js."""
     clean_slug = str(slug or "").strip()
@@ -1379,6 +1437,7 @@ def create_studio_server(
                 "/api/preview-rewire-diff",
                 "/api/list-craftland-uis",
                 "/api/import-craftland-ui",
+                "/api/delete-ui-previews",
             ):
                 self._send_json(404, {"ok": False, "error": f"Unknown endpoint: {req_path}"})
                 return
@@ -1738,6 +1797,40 @@ def create_studio_server(
                     )
                 except Exception as exc:
                     self._send_json(200, {"ok": False, "error": str(exc)})
+                return
+
+            if req_path == "/api/delete-ui-previews":
+                raw_slugs = data.get("slugs")
+                if raw_slugs is None and data.get("slug"):
+                    raw_slugs = [data.get("slug")]
+                if not isinstance(raw_slugs, list) or not raw_slugs:
+                    self._send_json(400, {"ok": False, "error": "Please select at least one UI preview to delete."})
+                    return
+                result = delete_ui_previews(
+                    previews_root=previews_root,
+                    catalog_dir=resolved_catalog,
+                    slugs=[str(s) for s in raw_slugs],
+                )
+                payload = build_gallery(
+                    previews_root=previews_root,
+                    catalog_dir=resolved_catalog,
+                    sync_kit=False,
+                    project_root=resolved_root,
+                )
+                ok = len(result["deleted"]) > 0
+                err_msg = ""
+                if not ok:
+                    err_msg = "; ".join(e["error"] for e in result["errors"]) or "No UI previews were deleted."
+                self._send_json(
+                    200,
+                    {
+                        "ok": ok,
+                        "error": err_msg,
+                        "deleted": result["deleted"],
+                        "errors": result["errors"],
+                        **payload,
+                    },
+                )
                 return
 
             if req_path == "/api/save-ui-edits":

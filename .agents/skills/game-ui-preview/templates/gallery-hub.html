@@ -178,6 +178,34 @@
       background: #155e85;
     }
 
+    .hub-btn--danger {
+      background: #6b1d24;
+      border-color: #ef4444;
+      color: #fef2f2;
+    }
+
+    .hub-btn--danger:hover {
+      background: #88232c;
+      border-color: #f87171;
+    }
+
+    .hub-btn--danger-ghost {
+      background: rgba(239, 68, 68, 0.1);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #fca5a5;
+    }
+
+    .hub-btn--danger-ghost:hover {
+      background: rgba(239, 68, 68, 0.24);
+      border-color: #ef4444;
+      color: #fef2f2;
+    }
+
+    .hub-btn:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
     .hub-btn--sm {
       padding: 5px 10px;
       font-size: 11px;
@@ -971,6 +999,39 @@
     </div>
   </div>
 
+  <div id="hub-delete-modal" class="hub-modal" role="dialog" aria-modal="true" aria-label="Delete UI Previews">
+    <div class="hub-modal-box hub-import-box">
+      <div class="hub-modal-head">
+        <span>Delete UI / HUD Previews</span>
+        <button type="button" id="hub-delete-close" class="hub-btn hub-btn--sm">Close</button>
+      </div>
+      <div class="hub-import-body">
+        <div id="hub-delete-offline-banner" class="hub-import-banner" style="display:none;">
+          Studio Backend is offline. Start it via <code>launch_ui_hub.bat</code> to delete UI previews from the browser.
+        </div>
+
+        <div class="hub-import-row">
+          <input id="hub-delete-filter" class="hub-input" type="search" placeholder="Filter HUDs / UI previews...">
+          <button type="button" id="hub-delete-select-all" class="hub-btn hub-btn--sm">Select All</button>
+          <button type="button" id="hub-delete-clear-all" class="hub-btn hub-btn--sm">Clear</button>
+        </div>
+
+        <div id="hub-delete-list" class="hub-import-list"></div>
+
+        <div class="hub-import-item-meta">
+          Deletes the selected preview folder(s) from disk (<code>previews/&lt;slug&gt;/</code>). Original Craftland <code>.ui</code> source files are not modified.
+        </div>
+
+        <div id="hub-delete-status" class="hub-import-banner" style="display:none;"></div>
+
+        <div class="hub-import-row" style="justify-content:flex-end;">
+          <button type="button" id="hub-delete-cancel-confirm-btn" class="hub-btn hub-btn--sm" style="display:none;">Cancel</button>
+          <button type="button" id="hub-delete-run-btn" class="hub-btn hub-btn--danger" disabled>Delete Selected (0)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="./_catalog/catalog-data.js"></script>
   <script src="./_catalog/previews-data.js"></script>
   <script>
@@ -993,6 +1054,9 @@
         importItemsBySource: { local: [], mcp: [] },
         importSelected: new Set(),
         importFilter: '',
+        deleteSelected: new Set(),
+        deleteFilter: '',
+        deleteConfirmPending: false,
         previewsCatalog: window.UI_PREVIEWS_CATALOG || { previews: [] },
         spriteCatalog: window.SPRITE_CATALOG || { contact_sheets: [], slices: {} },
       };
@@ -1028,6 +1092,9 @@
         if (label) label.textContent = text;
         const offlineBanner = document.getElementById('hub-import-offline-banner');
         if (offlineBanner) offlineBanner.style.display = state.serverOnline ? 'none' : 'block';
+        const deleteOfflineBanner = document.getElementById('hub-delete-offline-banner');
+        if (deleteOfflineBanner) deleteOfflineBanner.style.display = state.serverOnline ? 'none' : 'block';
+        renderDeleteList();
       }
 
       async function checkBackendAndRefresh() {
@@ -1169,6 +1236,7 @@
                   <a class="hub-btn hub-btn--sm hub-btn--primary" href="./${slugEnc}/index.html?state=${viewEnc}&amp;mode=final">Open Interactive →</a>
                   <a class="hub-btn hub-btn--sm hub-btn--edit" href="./${slugEnc}/index.html?state=${viewEnc}&amp;mode=edit">Edit UI / 9-Slice</a>
                   <a class="hub-btn hub-btn--sm" href="./${slugEnc}/index.html?state=${viewEnc}&amp;mode=wireframe">Wireframe &amp; Spec</a>
+                  <button type="button" class="hub-btn hub-btn--sm hub-btn--danger-ghost" data-delete-slug="${esc(p.slug)}" title="Delete ${esc(p.title)}">Delete</button>
                 </div>
               </article>
             `;
@@ -1218,6 +1286,7 @@
                   <a class="hub-btn hub-btn--sm hub-btn--primary" href="./${slugEnc}/index.html?state=${viewEnc}&amp;mode=final">Interactive</a>
                   <a class="hub-btn hub-btn--sm hub-btn--edit" href="./${slugEnc}/index.html?state=${viewEnc}&amp;mode=edit">Edit UI</a>
                   <a class="hub-btn hub-btn--sm" href="./${slugEnc}/index.html?state=${viewEnc}&amp;mode=wireframe">Wireframe</a>
+                  <button type="button" class="hub-btn hub-btn--sm hub-btn--danger-ghost" data-delete-slug="${esc(p.slug)}" title="Delete ${esc(p.title)}">Delete</button>
                 </div>
               </article>
             `;
@@ -1624,6 +1693,169 @@
         }
       }
 
+      function setDeleteStatus(msg, kind = 'info') {
+        const el = document.getElementById('hub-delete-status');
+        if (!el) return;
+        if (!msg) {
+          el.style.display = 'none';
+          el.textContent = '';
+          el.className = 'hub-import-banner';
+          return;
+        }
+        el.style.display = 'block';
+        el.textContent = msg;
+        el.className = `hub-import-banner${kind === 'ok' ? ' is-ok' : kind === 'error' ? ' is-error' : ''}`;
+      }
+
+      function renderDeleteList() {
+        const listEl = document.getElementById('hub-delete-list');
+        const runBtn = document.getElementById('hub-delete-run-btn');
+        const cancelBtn = document.getElementById('hub-delete-cancel-confirm-btn');
+        if (!listEl) return;
+
+        const previews = getPreviews();
+        const validSlugs = new Set(previews.map(p => p.slug));
+        Array.from(state.deleteSelected).forEach(s => {
+          if (!validSlugs.has(s)) state.deleteSelected.delete(s);
+        });
+        if (state.deleteSelected.size === 0) {
+          state.deleteConfirmPending = false;
+        }
+
+        const q = state.deleteFilter.trim().toLowerCase();
+        const filtered = previews.filter(p => {
+          if (!q) return true;
+          const hay = [
+            p.title,
+            p.slug,
+            ...(p.views || []).map(v => `${v.id} ${v.label}`),
+          ]
+            .join(' ')
+            .toLowerCase();
+          return hay.includes(q);
+        });
+
+        if (!filtered.length) {
+          listEl.innerHTML = `<div class="hub-import-item-meta" style="padding:12px; text-align:center;">${
+            previews.length ? 'No matching HUDs / UI previews.' : 'No UI previews in this hub.'
+          }</div>`;
+        } else {
+          listEl.innerHTML = filtered
+            .map(p => {
+              const checked = state.deleteSelected.has(p.slug) ? 'checked' : '';
+              const viewsCount = Array.isArray(p.views) && p.views.length ? p.views.length : 1;
+              const meta = `${p.slug} · ${viewsCount} view${viewsCount === 1 ? '' : 's'} · ${p.sprite_count || 0} sprites`;
+              return `
+                <label class="hub-import-item">
+                  <span class="hub-import-item-main">
+                    <input type="checkbox" class="hub-delete-cb" data-delete-val="${esc(p.slug)}" ${checked}>
+                    <span class="hub-import-item-path" title="${esc(p.slug)}">${esc(p.title || p.slug)}</span>
+                  </span>
+                  <span class="hub-import-item-meta">${esc(meta)}</span>
+                </label>
+              `;
+            })
+            .join('');
+        }
+
+        const cnt = state.deleteSelected.size;
+        if (cancelBtn) {
+          cancelBtn.style.display = state.deleteConfirmPending && cnt > 0 ? 'inline-flex' : 'none';
+        }
+        if (runBtn) {
+          runBtn.textContent = state.deleteConfirmPending && cnt > 0
+            ? `Confirm Delete (${cnt})`
+            : `Delete Selected (${cnt})`;
+          runBtn.disabled = !state.serverOnline || cnt === 0;
+        }
+      }
+
+      function openDeleteModal(preselectSlug = '') {
+        const modal = document.getElementById('hub-delete-modal');
+        if (!modal) return;
+        state.deleteConfirmPending = false;
+        state.deleteSelected.clear();
+        state.deleteFilter = '';
+        const filterInput = document.getElementById('hub-delete-filter');
+        if (filterInput) filterInput.value = '';
+        if (preselectSlug) {
+          state.deleteSelected.add(preselectSlug);
+        }
+        const offlineBanner = document.getElementById('hub-delete-offline-banner');
+        if (offlineBanner) offlineBanner.style.display = state.serverOnline ? 'none' : 'block';
+        setDeleteStatus('');
+        renderDeleteList();
+        modal.classList.add('is-open');
+      }
+
+      function closeDeleteModal() {
+        const modal = document.getElementById('hub-delete-modal');
+        state.deleteConfirmPending = false;
+        if (modal) modal.classList.remove('is-open');
+      }
+
+      async function runDeleteSelected() {
+        if (!state.serverOnline || state.deleteSelected.size === 0) return;
+        const slugs = Array.from(state.deleteSelected);
+
+        if (!state.deleteConfirmPending) {
+          state.deleteConfirmPending = true;
+          const previewList = slugs.slice(0, 5).join(', ') + (slugs.length > 5 ? ` (+${slugs.length - 5} more)` : '');
+          setDeleteStatus(
+            `Permanently delete ${slugs.length} UI preview${slugs.length === 1 ? '' : 's'} (${previewList})? Click "Confirm Delete (${slugs.length})" to proceed.`,
+            'error'
+          );
+          renderDeleteList();
+          return;
+        }
+
+        const runBtn = document.getElementById('hub-delete-run-btn');
+        if (runBtn) {
+          runBtn.disabled = true;
+          runBtn.textContent = `Deleting ${slugs.length}...`;
+        }
+        setDeleteStatus(`Deleting ${slugs.length} UI preview${slugs.length === 1 ? '' : 's'}...`);
+
+        try {
+          const resp = await fetch('/api/delete-ui-previews', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ slugs }),
+          });
+          const data = await resp.json();
+          state.deleteConfirmPending = false;
+
+          if (data && Array.isArray(data.previews)) {
+            state.previewsCatalog = data;
+            updateHeaderCounts();
+            renderPreviews();
+          }
+
+          const deleted = Array.isArray(data.deleted) ? data.deleted : [];
+          const errs = Array.isArray(data.errors) ? data.errors : [];
+          deleted.forEach(s => state.deleteSelected.delete(s));
+
+          if (!data.ok) {
+            setDeleteStatus(data.error || 'Failed to delete selected UI previews.', 'error');
+          } else if (errs.length) {
+            setDeleteStatus(
+              `Deleted ${deleted.length} UI preview(s), with ${errs.length} error(s): ${errs.map(e => e.error).join('; ')}`,
+              'error'
+            );
+          } else {
+            setDeleteStatus(
+              `Deleted ${deleted.length} UI preview${deleted.length === 1 ? '' : 's'}: ${deleted.join(', ')}`,
+              'ok'
+            );
+          }
+        } catch (err) {
+          state.deleteConfirmPending = false;
+          setDeleteStatus(`Delete request failed: ${err}`, 'error');
+        } finally {
+          renderDeleteList();
+        }
+      }
+
       function wireEvents() {
         document.addEventListener('click', evt => {
           const tabBtn = evt.target.closest('[data-hub-tab]');
@@ -1708,6 +1940,55 @@
             return;
           }
 
+          const cardDeleteBtn = evt.target.closest('[data-delete-slug]');
+          if (cardDeleteBtn) {
+            openDeleteModal(cardDeleteBtn.getAttribute('data-delete-slug') || '');
+            return;
+          }
+
+          if (evt.target.id === 'hub-delete-close' || evt.target.id === 'hub-delete-modal') {
+            closeDeleteModal();
+            return;
+          }
+
+          if (evt.target.id === 'hub-delete-select-all') {
+            const q = state.deleteFilter.trim().toLowerCase();
+            getPreviews().forEach(p => {
+              const hay = [
+                p.title,
+                p.slug,
+                ...(p.views || []).map(v => `${v.id} ${v.label}`),
+              ]
+                .join(' ')
+                .toLowerCase();
+              if (!q || hay.includes(q)) state.deleteSelected.add(p.slug);
+            });
+            state.deleteConfirmPending = false;
+            setDeleteStatus('');
+            renderDeleteList();
+            return;
+          }
+
+          if (evt.target.id === 'hub-delete-clear-all') {
+            state.deleteSelected.clear();
+            state.deleteConfirmPending = false;
+            setDeleteStatus('');
+            renderDeleteList();
+            return;
+          }
+
+          if (evt.target.id === 'hub-delete-cancel-confirm-btn') {
+            state.deleteConfirmPending = false;
+            setDeleteStatus('');
+            renderDeleteList();
+            return;
+          }
+
+          if (evt.target.id === 'hub-delete-run-btn') {
+            runDeleteSelected();
+            return;
+          }
+
           if (evt.target.id === 'hub-import-close' || evt.target.id === 'hub-import-modal') {
             closeImportModal();
             return;
@@ -1764,13 +2045,29 @@
               renderImportList();
             }
           }
+          if (evt.target.classList && evt.target.classList.contains('hub-delete-cb')) {
+            const val = evt.target.getAttribute('data-delete-val');
+            if (val) {
+              if (evt.target.checked) state.deleteSelected.add(val);
+              else state.deleteSelected.delete(val);
+              state.deleteConfirmPending = false;
+              setDeleteStatus('');
+              renderDeleteList();
+            }
+          }
         });
 
         document.addEventListener('keydown', evt => {
           if (evt.key === 'Escape') {
             closeLightbox();
             closeImportModal();
+            closeDeleteModal();
           }
+        });
+
+        document.getElementById('hub-delete-filter')?.addEventListener('input', evt => {
+          state.deleteFilter = evt.target.value || '';
+          renderDeleteList();
         });
 
         document.getElementById('hub-import-filter')?.addEventListener('input', evt => {
