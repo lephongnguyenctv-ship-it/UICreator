@@ -578,13 +578,23 @@ class CraftlandTextureResolver:
         if not png_path.is_file():
             return None
 
-        if is_workshop:
+        resolved_png = png_path.resolve()
+        resolved_cat = self.catalog_dir.resolve()
+        try:
+            rel_inside_cat = resolved_png.relative_to(resolved_cat).as_posix()
+        except ValueError:
+            rel_inside_cat = None
+
+        if rel_inside_cat is not None:
+            file_field = rel_inside_cat
+            source_field = rel_inside_cat if is_workshop else (craftland_asset_path or rel_inside_cat)
+        elif is_workshop:
             try:
-                rel_from_ws = png_path.resolve().relative_to(self.workspace_root).as_posix()
+                rel_from_ws = resolved_png.relative_to(self.workspace_root).as_posix()
                 file_field = rel_from_ws
                 source_field = rel_from_ws
             except ValueError:
-                # Copy Workshop icon into catalog imported/lib when catalog lives outside UICreator workspace
+                # Copy Workshop icon into catalog imported/workshop when catalog lives outside UICreator workspace
                 dest = (self.catalog_dir / "imported" / "workshop" / png_path.name).resolve()
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if not dest.exists():
@@ -592,7 +602,7 @@ class CraftlandTextureResolver:
                 file_field = f"imported/workshop/{png_path.name}"
                 source_field = file_field
         elif self._is_submodule_in_place(png_path):
-            rel_ws = png_path.resolve().relative_to(self.workspace_root).as_posix()
+            rel_ws = resolved_png.relative_to(self.workspace_root).as_posix()
             file_field = rel_ws
             source_field = rel_ws
         else:
@@ -701,8 +711,8 @@ class CraftlandTextureResolver:
                         return dest, (asset_path or f"lib://fftextures/WorkshopIconLibrary/{fname}"), real_fid_fallback, None
 
                 preview_clean = preview_raw.split("?", 1)[0]
-                if preview_clean.startswith("file://"):
-                    preview_clean = urlparse(preview_clean).path
+                if preview_clean.lower().startswith("file://"):
+                    preview_clean = urllib.request.url2pathname(urlparse(preview_clean).path)
                 p = Path(preview_clean)
                 if not p.is_file() and ("OneDrive\\Documents\\" in preview_clean or "OneDrive/Documents/" in preview_clean):
                     alt = preview_clean.replace("OneDrive\\Documents\\", "Documents\\").replace("OneDrive/Documents/", "Documents/")
@@ -1727,12 +1737,25 @@ def run_import_pipeline(
     )
 
     imported_results: list[dict[str, Any]] = []
+    used_slugs: set[str] = set()
     for source_kind, label, mcp_asset_id, raw_text, proj_hint in jobs:
         if proj_hint is not None:
             resolver._index_source_project(proj_hint)
 
         ui_doc = parse_craftland_ui_text(raw_text)
-        slug = slugify_ui_name(slug_override) if slug_override else slugify_ui_name(label)
+        base_slug = slugify_ui_name(slug_override) if slug_override else slugify_ui_name(label)
+        slug = base_slug
+        if slug in used_slugs:
+            parent_part = slugify_ui_name(Path(label).parent.name) if Path(label).parent.name else ""
+            candidate = f"{parent_part}-{base_slug}" if parent_part and parent_part != "ui" else ""
+            if candidate and candidate not in used_slugs:
+                slug = candidate
+            else:
+                suffix_n = 2
+                while f"{base_slug}-{suffix_n}" in used_slugs:
+                    suffix_n += 1
+                slug = f"{base_slug}-{suffix_n}"
+        used_slugs.add(slug)
         title = humanize_ui_title(label)
         target_dir = resolved_out / slug
         index_path = target_dir / "index.html"

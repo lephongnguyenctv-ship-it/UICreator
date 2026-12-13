@@ -227,8 +227,23 @@ async function auditCurrentState(page, stateName, auditOpts = {}) {
             el.id === '__px_hover_highlight__' ||
             el.id === '__px_focus_zone__' ||
             el.id === '__px_safe_zones__' ||
-            el.classList.contains('px-tint-overlay'))
+            el.id === '__px_drop_target__' ||
+            el.classList.contains('px-tint-overlay') ||
+            el.classList.contains('px-grad-overlay'))
       );
+    }
+
+    function isImgBranchHidden(el) {
+      let cur = el;
+      while (cur && cur !== document.documentElement) {
+        if (cur.getAttribute && cur.getAttribute('data-ui-deleted') === '1') return true;
+        const st = getComputedStyle(cur);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0) {
+          return true;
+        }
+        cur = cur.parentElement;
+      }
+      return false;
     }
 
     function parseCssColor(str) {
@@ -280,30 +295,33 @@ async function auditCurrentState(page, stateName, auditOpts = {}) {
     }
 
     for (const el of allElements) {
-      if (!isVisible(el) || isInternalOverlay(el)) continue;
-      const style = getComputedStyle(el);
-      const rect = el.getBoundingClientRect();
-      const sel = describeEl(el);
-
-      // 1. Check <img> elements (skip empty placeholders in wireframe mode)
-      if (el.tagName === 'IMG') {
+      if (isInternalOverlay(el)) continue;
+      if (el.tagName === 'IMG' && !isImgBranchHidden(el)) {
         const hasSrc = Boolean(el.getAttribute('src'));
         if (!isWireframe || hasSrc) {
           assetsChecked++;
           if (!el.complete || el.naturalWidth === 0) {
-            brokenAssets.push({ selector: sel, url: el.src || '(empty)', reason: 'IMG failed to load' });
+            brokenAssets.push({ selector: describeEl(el), url: el.src || '(empty)', reason: 'IMG failed to load' });
           }
         }
       }
+      if (!isVisible(el)) continue;
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const sel = describeEl(el);
 
-      // 2. Collect CSS background-image and border-image-source URLs (final mode)
+      // 2. Collect CSS background-image, border-image-source, and mask-image URLs (final mode)
       if (!isWireframe) {
         const beforeStyle = getComputedStyle(el, '::before');
         for (const prop of [
           style.backgroundImage,
           style.borderImageSource,
+          style.maskImage,
+          style.webkitMaskImage,
           beforeStyle ? beforeStyle.backgroundImage : '',
           beforeStyle ? beforeStyle.borderImageSource : '',
+          beforeStyle ? beforeStyle.maskImage : '',
+          beforeStyle ? beforeStyle.webkitMaskImage : '',
         ]) {
           for (const u of extractCssUrls(prop)) {
             if (!cssUrlsToVerify.has(u)) {

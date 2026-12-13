@@ -143,10 +143,10 @@
     const catalog = getCatalog();
     const rawProjRel = catalog && typeof catalog.project_root_rel === 'string' ? catalog.project_root_rel.trim() : '';
     const projRel = rawProjRel ? (rawProjRel.endsWith('/') ? rawProjRel : rawProjRel + '/') : '../../';
-    if (/^(Assets|assets|Tools|Sprite sheets)\//i.test(f)) {
-      return getCatalogBase() + projRel + f;
+    if (/^(slices|imported|contact_sheets)\//i.test(f)) {
+      return getCatalogBase() + f;
     }
-    return getCatalogBase() + f;
+    return getCatalogBase() + projRel + f;
   }
 
   function loadSlice9Overrides() {
@@ -335,22 +335,18 @@
     const canvas = document.getElementById('game-canvas');
     if (!canvas) return;
     function walkSnap(parent, prefix) {
-      const kids = Array.from(parent.children).filter(
-        c => !isInternalOverlayElement(c) && !(c.hasAttribute && c.hasAttribute('data-ui-clone-id'))
-      );
-      if (!state.origChildrenOrder.has(parent) && kids.length > 0) {
-        state.origChildrenOrder.set(parent, kids.slice());
+      if (parent !== canvas && parent.hasAttribute && (parent.hasAttribute('data-wb-created') || parent.hasAttribute('data-ui-clone-id'))) {
+        return;
       }
-      kids.forEach((child, idx) => {
-        if (child.hasAttribute && child.hasAttribute('data-wb-created')) {
-          const existingId = child.getAttribute('data-wb-path') || state.origCanvasPaths.get(child);
-          if (existingId) {
-            state.origCanvasPaths.set(child, existingId);
-            state.pathToOrigEl.set(existingId, child);
-          }
-          walkSnap(child, existingId || prefix);
-          return;
-        }
+      const origKids = Array.from(parent.children).filter(
+        c =>
+          !isInternalOverlayElement(c) &&
+          !(c.hasAttribute && (c.hasAttribute('data-ui-clone-id') || c.hasAttribute('data-wb-created')))
+      );
+      if (!state.origChildrenOrder.has(parent)) {
+        state.origChildrenOrder.set(parent, origKids.slice());
+      }
+      origKids.forEach((child, idx) => {
         const p = prefix ? `${prefix}.${idx}` : String(idx);
         if (!state.origCanvasPaths.has(child)) {
           state.origCanvasPaths.set(child, p);
@@ -2745,29 +2741,16 @@
       else targetEl.setAttribute('data-tint', orig.dataTint);
       if (orig.dataTintMode === null) targetEl.removeAttribute('data-tint-mode');
       else targetEl.setAttribute('data-tint-mode', orig.dataTintMode);
-    } else {
-      targetEl.style.opacity = '';
-      targetEl.classList.remove(
-        'px-9slice-no-center',
-        'px-img-simple',
-        'px-img-tiled',
-        'px-img-fit',
-        'px-img-filled',
-        'px-flip-active',
-        'px-btn-passthrough',
-        'px-has-grad',
-        'px-img-grad'
-      );
-    }
-    targetEl.style.removeProperty('--px-flip-x');
-    targetEl.style.removeProperty('--px-flip-y');
-    targetEl.style.removeProperty('--px-fill-clip');
-    targetEl.style.removeProperty('--px-fill-mask');
-    targetEl.style.removeProperty('--px-grad-bg');
-    const existingGrad = Array.from(targetEl.children).find(c => c.classList && c.classList.contains('px-grad-overlay'));
-    if (existingGrad) existingGrad.remove();
-    if (hostEl && hostEl !== targetEl) {
-      hostEl.classList.remove('px-btn-passthrough');
+      targetEl.style.removeProperty('--px-flip-x');
+      targetEl.style.removeProperty('--px-flip-y');
+      targetEl.style.removeProperty('--px-fill-clip');
+      targetEl.style.removeProperty('--px-fill-mask');
+      targetEl.style.removeProperty('--px-grad-bg');
+      const existingGrad = Array.from(targetEl.children).find(c => c.classList && c.classList.contains('px-grad-overlay'));
+      if (existingGrad) existingGrad.remove();
+      if (hostEl && hostEl !== targetEl) {
+        hostEl.classList.remove('px-btn-passthrough');
+      }
     }
     state.widgetImageStates.delete(targetEl);
     applyTintToElement(targetEl, targetEl.getAttribute('data-slice-id'));
@@ -3857,6 +3840,7 @@
       writeTransformEditEntry(edits, id, wrapperTf);
     }
 
+    snapshotWidgetOriginals(targetEl);
     targetEl.style.position = 'absolute';
     const piv = box.prevTf.pivot || [0.5, 0.5];
     const childTf = {
@@ -3904,6 +3888,7 @@
     }
 
     if (newParentIsLayout) {
+      snapshotWidgetOriginals(srcEl);
       srcEl.style.position = 'relative';
       srcEl.style.left = '';
       srcEl.style.top = '';
@@ -3918,6 +3903,7 @@
       return tf;
     }
 
+    snapshotWidgetOriginals(srcEl);
     srcEl.style.position = 'absolute';
     if (!box.visible) {
       return getWidgetTransformState(srcEl);
@@ -4016,6 +4002,9 @@
     ) {
       return Promise.resolve({ ok: false });
     }
+    if (targetEl.hasAttribute('data-ui-clone-id')) {
+      return Promise.resolve({ ok: Boolean(deleteWidgetElement(targetEl)) });
+    }
     snapshotOriginalCanvasPaths();
     const targetKey = getElementCanvasPath(targetEl);
     if (!targetKey) return Promise.resolve({ ok: false });
@@ -4085,7 +4074,8 @@
       const op = ops[i];
       if (!op || typeof op !== 'object') continue;
       if (op.op === 'create') {
-        if (!op.id || state.pathToOrigEl.has(op.id)) continue;
+        const existingCreate = op.id ? state.pathToOrigEl.get(op.id) : null;
+        if (!op.id || (existingCreate && canvas.contains(existingCreate))) continue;
         const parentEl = op.parentKey === '__canvas__' ? canvas : resolveElementByCanvasPath(op.parentKey);
         if (!parentEl || isTextLeafEntity(parentEl)) continue;
         const el = createCraftlandEntityElement({
@@ -4101,7 +4091,8 @@
         }
         applied += 1;
       } else if (op.op === 'wrap') {
-        if (!op.id || state.pathToOrigEl.has(op.id)) continue;
+        const existingWrap = op.id ? state.pathToOrigEl.get(op.id) : null;
+        if (!op.id || (existingWrap && canvas.contains(existingWrap))) continue;
         const targetEl = resolveElementByCanvasPath(op.targetKey);
         if (!targetEl || !targetEl.parentElement || targetEl.hasAttribute('data-ui-view')) continue;
         const oldParent = targetEl.parentElement;
@@ -4117,8 +4108,13 @@
         if (isCssLayoutContainer(oldParent)) {
           wrapperEl.style.position = 'relative';
         }
+        snapshotWidgetOriginals(targetEl);
         targetEl.style.position = 'absolute';
         applied += 1;
+      } else if (op.op === 'clone') {
+        if (instantiateCloneSpec(op)) {
+          applied += 1;
+        }
       } else if (op.op === 'move') {
         const srcEl = resolveElementByCanvasPath(op.targetKey);
         const newParentEl = op.parentKey === '__canvas__' ? canvas : resolveElementByCanvasPath(op.parentKey);
@@ -4126,20 +4122,30 @@
         if (!srcEl || !newParentEl || srcEl === newParentEl || srcEl.contains(newParentEl) || isTextLeafEntity(newParentEl)) {
           continue;
         }
+        const oldParent = srcEl.parentElement;
+        const oldParentIsLayout = isCssLayoutContainer(oldParent);
+        const newParentIsLayout = isCssLayoutContainer(newParentEl);
+        const changedParent = oldParent !== newParentEl;
         performDomMove(srcEl, newParentEl, op.position || 'inside', refEl);
-        if (isCssLayoutContainer(newParentEl)) {
-          srcEl.style.position = 'relative';
-          srcEl.style.left = '';
-          srcEl.style.top = '';
-          srcEl.style.right = '';
-          srcEl.style.bottom = '';
-        } else {
-          srcEl.style.position = 'absolute';
+        if (changedParent || oldParentIsLayout || newParentIsLayout) {
+          snapshotWidgetOriginals(srcEl);
+          if (newParentIsLayout) {
+            srcEl.style.position = 'relative';
+            srcEl.style.left = '';
+            srcEl.style.top = '';
+            srcEl.style.right = '';
+            srcEl.style.bottom = '';
+          } else {
+            srcEl.style.position = 'absolute';
+          }
         }
         applied += 1;
       } else if (op.op === 'delete') {
         const targetEl = resolveElementByCanvasPath(op.targetKey);
         if (!targetEl || targetEl === canvas || targetEl.hasAttribute('data-ui-view')) continue;
+        if (targetEl.hasAttribute('data-ui-clone-id') || targetEl.hasAttribute('data-wb-created')) {
+          unregisterCloneTreePaths(targetEl);
+        }
         targetEl.remove();
         applied += 1;
       }
@@ -4203,7 +4209,9 @@
       return Promise.resolve({ ok: false });
     }
     const parentEl = el.parentElement;
-    const siblings = Array.from(parentEl.children).filter(c => !isInternalOverlayElement(c));
+    const siblings = Array.from(parentEl.children).filter(
+      c => !isInternalOverlayElement(c) && (!c.getAttribute || c.getAttribute('data-ui-deleted') !== '1')
+    );
     const curIdx = siblings.indexOf(el);
     if (curIdx < 0 || siblings.length < 2) return Promise.resolve({ ok: false });
 
@@ -4275,14 +4283,14 @@
     if (!cloneRoot) return;
     const walkRemove = node => {
       const p = state.origCanvasPaths.get(node);
-      if (p) {
+      if (p && (p.startsWith('clone:') || /^wb_n\d+/.test(p))) {
         state.origCanvasPaths.delete(node);
         if (state.pathToOrigEl.get(p) === node) state.pathToOrigEl.delete(p);
+        state.widgetTransforms.delete(node);
+        state.pendingSavedTransforms.delete(node);
+        state.widgetLabelStates.delete(node);
+        state.widgetImageStates.delete(node);
       }
-      state.widgetTransforms.delete(node);
-      state.pendingSavedTransforms.delete(node);
-      state.widgetLabelStates.delete(node);
-      state.widgetImageStates.delete(node);
       Array.from(node.children).forEach(walkRemove);
     };
     walkRemove(cloneRoot);
@@ -4355,7 +4363,7 @@
       state.orderEditsApplied = true;
     }
 
-    // Pass 1: instantiate clones whose source/parent already exist (before any structureOps delete originals)
+    // Pass 1 (legacy edits.clones): instantiate clones whose source/parent already exist
     const instantiatedCloneIds = new Set();
     cloneSpecs.forEach(spec => {
       if (spec && spec.id && instantiateCloneSpec(spec)) {
@@ -4365,12 +4373,17 @@
 
     const structureCount = applySavedStructureOps(edits.structureOps || []);
 
-    // Pass 2: instantiate clones referencing workbench-created structureOps nodes (wb_n*)
-    cloneSpecs.forEach(spec => {
-      if (spec && spec.id && !instantiatedCloneIds.has(spec.id) && instantiateCloneSpec(spec)) {
-        instantiatedCloneIds.add(spec.id);
-      }
-    });
+    // Pass 2 (legacy edits.clones): fixed-point loop for clones referencing workbench-created nodes or chained clones
+    let madeProgress = true;
+    while (madeProgress) {
+      madeProgress = false;
+      cloneSpecs.forEach(spec => {
+        if (spec && spec.id && !instantiatedCloneIds.has(spec.id) && instantiateCloneSpec(spec)) {
+          instantiatedCloneIds.add(spec.id);
+          madeProgress = true;
+        }
+      });
+    }
     const cloneCount = instantiatedCloneIds.size;
 
     let deletedCount = 0;
@@ -4599,8 +4612,11 @@
 
   function restoreOriginalChildrenOrders(root) {
     if (!root) return;
+    if (root.hasAttribute && (root.hasAttribute('data-wb-created') || root.hasAttribute('data-ui-clone-id'))) {
+      return;
+    }
     const origKids = state.origChildrenOrder.get(root);
-    if (origKids && origKids.length > 0) {
+    if (origKids) {
       const overlays = Array.from(root.children).filter(c => isInternalOverlayElement(c));
       origKids.forEach(child => {
         if (child && child !== root && !child.contains(root)) {
@@ -4612,7 +4628,12 @@
       });
     }
     Array.from(root.children).forEach(child => {
-      if (!isInternalOverlayElement(child)) restoreOriginalChildrenOrders(child);
+      if (
+        !isInternalOverlayElement(child) &&
+        !(child.hasAttribute && (child.hasAttribute('data-wb-created') || child.hasAttribute('data-ui-clone-id')))
+      ) {
+        restoreOriginalChildrenOrders(child);
+      }
     });
   }
 
@@ -4633,18 +4654,31 @@
         cloneNode.remove();
       });
 
-      // 2. Un-hide all soft-deleted original widgets
+      // 2. Restore original DOM hierarchy (re-attaching deleted/moved/wrapped originals out of wb_n* containers)
+      restoreOriginalChildrenOrders(canvas);
+
+      // 3. Un-hide all soft-deleted original widgets (after re-attaching detached ancestors/originals)
       canvas.querySelectorAll('[data-ui-deleted="1"]').forEach(el => {
         el.removeAttribute('data-ui-deleted');
       });
 
-      // 3. Restore original DOM hierarchy (re-attaching deleted/moved/wrapped originals)
-      restoreOriginalChildrenOrders(canvas);
-
-      // 4. Remove workbench-created structure nodes and unregister their paths
+      // 4. Remove workbench-created structure nodes and purge all wb_n* / clone:* registrations (including detached ones)
       Array.from(canvas.querySelectorAll('[data-wb-created]')).forEach(createdNode => {
         unregisterCloneTreePaths(createdNode);
         createdNode.remove();
+      });
+      Array.from(state.pathToOrigEl.keys()).forEach(k => {
+        if (k.startsWith('clone:') || /^wb_n\d+/.test(k)) {
+          const staleNode = state.pathToOrigEl.get(k);
+          if (staleNode) {
+            state.origCanvasPaths.delete(staleNode);
+            state.widgetTransforms.delete(staleNode);
+            state.pendingSavedTransforms.delete(staleNode);
+            state.widgetLabelStates.delete(staleNode);
+            state.widgetImageStates.delete(staleNode);
+          }
+          state.pathToOrigEl.delete(k);
+        }
       });
       state.appliedStructureOpsCount = 0;
       state.orderEditsApplied = false;
@@ -4671,9 +4705,15 @@
             el.setAttribute('data-craftland-name', origName);
           }
         }
-        if (state.originalWidgetAttrs.has(el) || state.originalImageStyles.has(el) || state.widgetImageStates.has(el)) {
+        if (state.originalImageStyles.has(el)) {
           const hostBtn = el.closest ? el.closest('button, .px-btn') : null;
           resetSingleElementImage(el, dummyEdits, hostBtn && getButtonSpriteTargetEl(hostBtn) === el ? hostBtn : null);
+        } else {
+          state.widgetImageStates.delete(el);
+          if (state.originalWidgetAttrs.has(el)) {
+            resetSingleElementSpriteAttrs(el, dummyEdits);
+            applyTintToElement(el, el.getAttribute('data-slice-id'));
+          }
         }
         if (state.originalWidgetAttrs.has(el) || state.widgetTransforms.has(el) || state.pendingSavedTransforms.has(el)) {
           resetSingleElementTransform(el, dummyEdits);
@@ -4686,8 +4726,10 @@
       // 6. Save and re-apply target snapshot
       saveUiEdits(deepCloneJson(targetEdits));
       applySavedUiEdits();
+      hydrateSprites(document);
+      flushPendingTransforms();
 
-      // 6. Restore selection cleanly
+      // 7. Restore selection cleanly
       let nextSel = preferredSelectedPath ? resolveElementByCanvasPath(preferredSelectedPath) : null;
       if (!nextSel || !canvas.contains(nextSel) || nextSel.getAttribute('data-ui-deleted') === '1') {
         nextSel =
@@ -4700,7 +4742,10 @@
       }
       state.selectedEl = nextSel;
       if (nextSel) {
+        state.inspectorMode = 'widget';
         nextSel.classList.add('px-selected-element');
+      } else {
+        state.selectedGizmoGeom = null;
       }
 
       renderManifestTable();
@@ -4708,6 +4753,8 @@
       renderHierarchyTree();
       renderInspector();
       renderTransformGizmo();
+      renderHoverHighlight();
+      updateHudBudgetBadge();
       persistUiEditsToDisk();
     } finally {
       state.history.isRestoring = false;
@@ -4748,40 +4795,87 @@
     const canvas = document.getElementById('game-canvas');
     if (!canvas || !el || el === canvas || !canvas.contains(el)) return false;
     if (isInternalOverlayElement(el)) return false;
-    if (el.hasAttribute('data-ui-view')) return false;
+    if (el.hasAttribute('data-ui-view') || el.classList.contains('hud-base-layer')) return false;
     if (el.getAttribute('data-ui-deleted') === '1') return false;
     return true;
+  }
+
+  function collectAllCloneSpecs(edits) {
+    const list = [];
+    if (edits && Array.isArray(edits.clones)) {
+      edits.clones.forEach(c => {
+        if (c && c.id) list.push(c);
+      });
+    }
+    if (edits && Array.isArray(edits.structureOps)) {
+      edits.structureOps.forEach(op => {
+        if (op && op.op === 'clone' && op.id) list.push(op);
+      });
+    }
+    return list;
   }
 
   function resolveRootSourcePath(pathKey, clonesList) {
     let cur = String(pathKey || '');
     const visited = new Set();
-    while (cur.startsWith('clone:') && !cur.includes('/') && !visited.has(cur)) {
+    while (cur.startsWith('clone:') && !visited.has(cur)) {
       visited.add(cur);
-      const cid = cur.slice('clone:'.length);
+      const slashIdx = cur.indexOf('/');
+      const cid = slashIdx >= 0 ? cur.slice('clone:'.length, slashIdx) : cur.slice('clone:'.length);
+      const sub = slashIdx >= 0 ? cur.slice(slashIdx + 1) : '';
       const spec = (clonesList || []).find(c => c && c.id === cid);
       if (!spec || !spec.sourcePath) break;
-      cur = spec.sourcePath;
+      if (!sub) {
+        cur = spec.sourcePath;
+      } else if (spec.sourcePath.startsWith('clone:')) {
+        cur = spec.sourcePath.includes('/') ? `${spec.sourcePath}.${sub}` : `${spec.sourcePath}/${sub}`;
+      } else {
+        cur = `${spec.sourcePath}.${sub}`;
+      }
     }
     return cur;
   }
 
-  function extractSubtreeEdits(edits, rootPath) {
+  function extractSubtreeEdits(edits, rootPath, rootEl = null) {
     const extracted = {};
     const dotPrefix = `${rootPath}.`;
     const slashPrefix = `${rootPath}/`;
+    const domRelByActualPath = new Map();
+    if (rootEl) {
+      const rootActual = getElementCanvasPath(rootEl);
+      if (rootActual) domRelByActualPath.set(rootActual, '');
+      (function walkRel(parent, subPrefix) {
+        const kids = Array.from(parent.children).filter(c => !isInternalOverlayElement(c));
+        kids.forEach((child, idx) => {
+          const sub = subPrefix ? `${subPrefix}.${idx}` : String(idx);
+          const actual = getElementCanvasPath(child);
+          if (actual) domRelByActualPath.set(actual, sub);
+          walkRel(child, sub);
+        });
+      })(rootEl, '');
+    }
     EDIT_MAP_KEYS.forEach(mapKey => {
       const srcMap = edits[mapKey] || {};
       const bucket = {};
-      Object.entries(srcMap).forEach(([k, v]) => {
-        if (k === rootPath) {
-          bucket[''] = deepCloneJson(v);
-        } else if (k.startsWith(slashPrefix)) {
-          bucket[k.slice(slashPrefix.length)] = deepCloneJson(v);
-        } else if (k.startsWith(dotPrefix)) {
-          bucket[k.slice(dotPrefix.length)] = deepCloneJson(v);
-        }
-      });
+      if (domRelByActualPath.size > 0) {
+        domRelByActualPath.forEach((relKey, actualKey) => {
+          if (Object.prototype.hasOwnProperty.call(srcMap, actualKey)) {
+            bucket[relKey] = deepCloneJson(srcMap[actualKey]);
+          }
+        });
+      } else {
+        Object.entries(srcMap).forEach(([k, v]) => {
+          if (k === rootPath && !Object.prototype.hasOwnProperty.call(bucket, '')) {
+            bucket[''] = deepCloneJson(v);
+          } else if (k.startsWith(slashPrefix)) {
+            const rk = k.slice(slashPrefix.length);
+            if (!Object.prototype.hasOwnProperty.call(bucket, rk)) bucket[rk] = deepCloneJson(v);
+          } else if (k.startsWith(dotPrefix)) {
+            const rk = k.slice(dotPrefix.length);
+            if (!Object.prototype.hasOwnProperty.call(bucket, rk)) bucket[rk] = deepCloneJson(v);
+          }
+        });
+      }
       if (Object.keys(bucket).length > 0) {
         extracted[mapKey] = bucket;
       }
@@ -4803,8 +4897,9 @@
     if (!parentPath) return false;
 
     const edits = loadUiEdits();
-    const rootSourcePath = resolveRootSourcePath(sourcePath, edits.clones);
-    const copiedEdits = extractSubtreeEdits(edits, sourcePath);
+    const allClones = collectAllCloneSpecs(edits);
+    const rootSourcePath = resolveRootSourcePath(sourcePath, allClones);
+    const copiedEdits = extractSubtreeEdits(edits, sourcePath, el);
     const cs = global.getComputedStyle ? global.getComputedStyle(el) : null;
     const isAbs = Boolean(
       (edits.transformEdits && edits.transformEdits[sourcePath]) ||
@@ -4828,8 +4923,19 @@
     return true;
   }
 
-  function generateNextCloneId(existingClones) {
-    const used = new Set((existingClones || []).map(c => c && c.id));
+  function generateNextCloneId(existingClones, structureOps = []) {
+    const used = new Set();
+    (existingClones || []).forEach(c => {
+      if (c && c.id) used.add(c.id);
+    });
+    (structureOps || []).forEach(op => {
+      if (op && op.op === 'clone' && op.id) used.add(op.id);
+    });
+    state.pathToOrigEl.forEach((_el, k) => {
+      if (k.startsWith('clone:') && !k.includes('/')) {
+        used.add(k.slice('clone:'.length));
+      }
+    });
     let id = '';
     do {
       state.cloneCounter += 1;
@@ -4846,10 +4952,12 @@
       return null;
     }
     const edits = loadUiEdits();
-    const sourcePathForClone = resolveElementByCanvasPath(clip.rootSourcePath)
-      ? clip.rootSourcePath
-      : clip.sourcePath;
-    if (!resolveElementByCanvasPath(sourcePathForClone)) {
+    const sourcePathForClone = resolveElementByCanvasPath(clip.sourcePath)
+      ? clip.sourcePath
+      : resolveElementByCanvasPath(clip.rootSourcePath)
+        ? clip.rootSourcePath
+        : '';
+    if (!sourcePathForClone) {
       showWorkbenchToast('Copied widget source no longer exists');
       return null;
     }
@@ -4875,17 +4983,19 @@
       return null;
     }
 
-    const cloneId = generateNextCloneId(edits.clones);
+    const cloneId = generateNextCloneId(edits.clones, edits.structureOps);
     const clonePath = `clone:${cloneId}`;
     clip.pasteCount += 1;
 
-    const spec = {
+    const cloneOp = {
+      op: 'clone',
       id: cloneId,
       sourcePath: sourcePathForClone,
       parentPath: targetParentPath,
       ...(insertAfterPath ? { insertAfterPath } : {}),
     };
-    edits.clones.push(spec);
+    edits.structureOps = edits.structureOps || [];
+    edits.structureOps.push(cloneOp);
 
     // Copy any captured edits onto the new clone & its descendants
     EDIT_MAP_KEYS.forEach(mapKey => {
@@ -4930,6 +5040,7 @@
     }
     renderManifestTable();
     renderResourcesDockGrid();
+    updateHudBudgetBadge();
     persistUiEditsToDisk();
     showWorkbenchToast(`Pasted "${clip.label}"`);
     return pastedEl;
@@ -4948,7 +5059,43 @@
     if (el.hasAttribute('data-ui-clone-id')) {
       const cloneId = el.getAttribute('data-ui-clone-id');
       const prefix = `clone:${cloneId}`;
-      edits.clones = (edits.clones || []).filter(c => c && c.id !== cloneId);
+      const isStructureOpClone = (edits.structureOps || []).some(op => op && op.op === 'clone' && op.id === cloneId);
+      if (isStructureOpClone) {
+        edits.structureOps = edits.structureOps || [];
+        edits.structureOps.push({ op: 'delete', targetKey: prefix });
+        state.appliedStructureOpsCount = edits.structureOps.length;
+      } else {
+        const allClones = collectAllCloneSpecs(edits);
+        const isDeletedCloneRef = p => p === prefix || String(p || '').startsWith(`${prefix}/`);
+        edits.clones = (edits.clones || [])
+          .filter(c => c && c.id !== cloneId && !isDeletedCloneRef(c.parentPath))
+          .map(c => {
+            if (isDeletedCloneRef(c.sourcePath)) {
+              const rebased = resolveRootSourcePath(c.sourcePath, allClones);
+              return Object.assign({}, c, { sourcePath: rebased });
+            }
+            return c;
+          });
+        if (Array.isArray(edits.structureOps) && edits.structureOps.length > 0) {
+          edits.structureOps = edits.structureOps
+            .filter(op => {
+              if (!op || typeof op !== 'object') return false;
+              if (op.op === 'clone' && isDeletedCloneRef(op.parentPath)) return false;
+              if ((op.op === 'create' || op.op === 'move') && isDeletedCloneRef(op.parentKey)) return false;
+              if ((op.op === 'move' || op.op === 'wrap' || op.op === 'delete') && isDeletedCloneRef(op.targetKey)) {
+                return false;
+              }
+              return true;
+            })
+            .map(op => {
+              if (op.op === 'clone' && isDeletedCloneRef(op.sourcePath)) {
+                return Object.assign({}, op, { sourcePath: resolveRootSourcePath(op.sourcePath, allClones) });
+              }
+              return op;
+            });
+          state.appliedStructureOpsCount = Math.min(state.appliedStructureOpsCount, edits.structureOps.length);
+        }
+      }
       EDIT_MAP_KEYS.forEach(mapKey => {
         Object.keys(edits[mapKey] || {}).forEach(k => {
           if (k === prefix || k.startsWith(`${prefix}/`)) {
@@ -4969,6 +5116,10 @@
     if (state.selectedEl && (state.selectedEl === el || el.contains(state.selectedEl))) {
       state.selectedEl.classList.remove('px-selected-element');
       state.selectedEl = null;
+      state.selectedGizmoGeom = null;
+    }
+    if (state.hoveredEl && (state.hoveredEl === el || el.contains(state.hoveredEl))) {
+      clearHoverHighlight();
     }
 
     saveUiEdits(edits);
@@ -4977,6 +5128,7 @@
     renderHierarchyTree();
     renderInspector();
     renderTransformGizmo();
+    updateHudBudgetBadge();
     persistUiEditsToDisk();
     if (!options.silentToast) {
       showWorkbenchToast(`Deleted "${label}"`);
@@ -5715,7 +5867,7 @@
     const slotW = slot ? slot.clientWidth : 0;
     const slotH = slot ? slot.clientHeight : 0;
 
-    if (forceFit || cam.autoFit || cam.lastSlotW <= 0 || cam.lastSlotH <= 0 || slotW <= 0 || slotH <= 0) {
+    if (forceFit === true || cam.autoFit || cam.lastSlotW <= 0 || cam.lastSlotH <= 0 || slotW <= 0 || slotH <= 0) {
       return fitCanvasToViewport();
     }
 
@@ -5803,6 +5955,15 @@
 
     updateCanvasFitZoom(true);
     updateSafeZonesGeometry();
+    // Re-apply anchored widget transforms in top-down DOM order so DOM matches new canvas dimensions & gizmo
+    if (canvas) {
+      canvas.querySelectorAll('*').forEach(el => {
+        const tf = state.widgetTransforms.get(el);
+        if (tf && tf.dirty) {
+          applyWidgetTransformToDom(el, tf, { applyCss: true });
+        }
+      });
+    }
     if (typeof renderTransformGizmo === 'function') renderTransformGizmo();
     updateHudBudgetBadge();
     return preset;
@@ -6723,7 +6884,11 @@
       } else if (action === 'rename') {
         startInlineTreeRename(targetEl);
       } else if (action === 'delete') {
-        deleteEntity(targetEl);
+        if (targetEl.hasAttribute('data-ui-clone-id')) {
+          deleteWidgetElement(targetEl);
+        } else {
+          deleteEntity(targetEl);
+        }
       }
     });
 
@@ -7330,7 +7495,6 @@
       }
     }
 
-    global.addEventListener('resize', updateCanvasFitZoom);
     updateCanvasFitZoom();
   }
 
@@ -7417,6 +7581,9 @@
         let hasInspectedKids = false;
         (function probe(n) {
           for (const c of Array.from(n.children)) {
+            if (c.getAttribute && c.getAttribute('data-ui-deleted') === '1') {
+              continue;
+            }
             if (isTreeElement(c)) {
               hasInspectedKids = true;
               return;
@@ -7548,10 +7715,13 @@
     const minW = Math.round(b.l + b.r);
     const minH = Math.round(b.t + b.b);
     if (minW <= 0 && minH <= 0) return null;
+    const zoom = getCanvasZoomFactor() || 1;
     const rect = el.getBoundingClientRect();
-    const w = Math.round(rect.width);
-    const h = Math.round(rect.height);
-    if (rect.width + 0.5 < minW || rect.height + 0.5 < minH) {
+    const unscaledW = rect.width / zoom;
+    const unscaledH = rect.height / zoom;
+    const w = Math.round(unscaledW);
+    const h = Math.round(unscaledH);
+    if (unscaledW + 0.5 < minW || unscaledH + 0.5 < minH) {
       return { w, h, minW, minH, t: Math.round(b.t), r: Math.round(b.r), b: Math.round(b.b), l: Math.round(b.l) };
     }
     return null;
@@ -7560,27 +7730,29 @@
   function findBorderOverlapChildren(el) {
     const borders = getEffective9SliceBorders(el);
     if (!borders.active) return [];
+    const zoom = getCanvasZoomFactor() || 1;
     const rect = el.getBoundingClientRect();
-    const innerLeft = rect.left + borders.l;
-    const innerTop = rect.top + borders.t;
-    const innerRight = rect.right - borders.r;
-    const innerBottom = rect.bottom - borders.b;
+    const innerLeft = rect.left / zoom + borders.l;
+    const innerTop = rect.top / zoom + borders.t;
+    const innerRight = rect.right / zoom - borders.r;
+    const innerBottom = rect.bottom / zoom - borders.b;
 
     const hits = [];
     for (const child of Array.from(el.children)) {
       if (isInternalOverlayElement(child)) continue;
+      if (child.getAttribute && child.getAttribute('data-ui-deleted') === '1') continue;
       const cs = getComputedStyle(child);
       if (cs.display === 'none' || cs.visibility === 'hidden') continue;
       if (child.getAttribute('data-overflow-ok') === 'true' || child.getAttribute('data-border-overlap-ok') === 'true') {
         continue;
       }
       const cr = child.getBoundingClientRect();
-      if (cr.width <= 0.5 || cr.height <= 0.5) continue;
+      if (cr.width / zoom <= 0.5 || cr.height / zoom <= 0.5) continue;
       if (
-        cr.left < innerLeft - 2 ||
-        cr.top < innerTop - 2 ||
-        cr.right > innerRight + 2 ||
-        cr.bottom > innerBottom + 2
+        cr.left / zoom < innerLeft - 2 ||
+        cr.top / zoom < innerTop - 2 ||
+        cr.right / zoom > innerRight + 2 ||
+        cr.bottom / zoom > innerBottom + 2
       ) {
         hits.push(describeTreeLabel(child));
       }
@@ -7633,17 +7805,20 @@
   function updateInspectorGeometryReadout() {
     const el = state.selectedEl;
     if (!el || state.inspectorMode !== 'widget') return;
+    const zoom = getCanvasZoomFactor() || 1;
     const rect = el.getBoundingClientRect();
+    const unscaledW = rect.width / zoom;
+    const unscaledH = rect.height / zoom;
     const sizeNode = document.getElementById('wb-insp-size');
     const innerNode = document.getElementById('wb-insp-inner');
     const warnNode = document.getElementById('wb-insp-border-warn');
     if (sizeNode) {
-      sizeNode.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)} px`;
+      sizeNode.textContent = `${Math.round(unscaledW)} × ${Math.round(unscaledH)} px`;
     }
     if (innerNode) {
       const b = getEffective9SliceBorders(el);
-      const iw = Math.max(0, Math.round(rect.width - b.l - b.r));
-      const ih = Math.max(0, Math.round(rect.height - b.t - b.b));
+      const iw = Math.max(0, Math.round(unscaledW - b.l - b.r));
+      const ih = Math.max(0, Math.round(unscaledH - b.t - b.b));
       innerNode.textContent = `${iw} × ${ih} px`;
     }
     if (warnNode) {
@@ -7810,7 +7985,10 @@
 
     const role = describeTreeLabel(el);
     const selectorText = describeElementSelector(el);
+    const zoom = getCanvasZoomFactor() || 1;
     const rect = el.getBoundingClientRect();
+    const unscaledW = rect.width / zoom;
+    const unscaledH = rect.height / zoom;
     const cs = getComputedStyle(el);
     const pixelScale = getComputedStyle(document.documentElement).getPropertyValue('--pixel-scale').trim() || '3';
 
@@ -7844,8 +8022,8 @@
 
     const effBorders = getEffective9SliceBorders(el);
     const is9SliceEl = effBorders.active;
-    const innerW = Math.max(0, Math.round(rect.width - effBorders.l - effBorders.r));
-    const innerH = Math.max(0, Math.round(rect.height - effBorders.t - effBorders.b));
+    const innerW = Math.max(0, Math.round(unscaledW - effBorders.l - effBorders.r));
+    const innerH = Math.max(0, Math.round(unscaledH - effBorders.t - effBorders.b));
     const borderWarnHtml = buildInspectorBorderWarnHtml(el);
     const targetView = el.getAttribute('data-ui-state-trigger');
     const gotoBtnHtml = targetView
@@ -7865,7 +8043,7 @@
         <div class="wb-insp-kv">
           <span class="wb-insp-k">Role</span><span class="wb-insp-v">${escapeHtml(role)}</span>
           <span class="wb-insp-k">Node</span><span class="wb-insp-v">${escapeHtml(selectorText)}</span>
-          <span class="wb-insp-k">Rendered</span><span id="wb-insp-size" class="wb-insp-v">${Math.round(rect.width)} × ${Math.round(rect.height)} px</span>
+          <span class="wb-insp-k">Rendered</span><span id="wb-insp-size" class="wb-insp-v">${Math.round(unscaledW)} × ${Math.round(unscaledH)} px</span>
           ${is9SliceEl ? `<span class="wb-insp-k">Safe Interior</span><span id="wb-insp-inner" class="wb-insp-v">${innerW} × ${innerH} px</span>` : ''}
           <span class="wb-insp-k">Pixel Scale</span><span class="wb-insp-v">${escapeHtml(pixelScale)}x</span>
         </div>
@@ -7958,6 +8136,31 @@
   }
 
   function selectElement(el) {
+    if (el === null) {
+      if (state.selectedEl) {
+        state.selectedEl.classList.remove('px-selected-element');
+      }
+      state.selectedEl = null;
+      state.selectedGizmoGeom = null;
+      state.inspectorMode = 'widget';
+      state.anchorPresetOpen = false;
+      state.transformMenuOpen = false;
+      state.labelMenuOpen = false;
+      state.imageMenuOpen = false;
+      state.buttonMenuOpen = false;
+      state.showHoverSpriteSlot = false;
+      document.querySelectorAll('#wb-resources-grid .wb-res-card.is-selected').forEach(card => {
+        card.classList.remove('is-selected');
+      });
+      document.querySelectorAll('#wb-manifest-body tr.is-selected').forEach(row => {
+        row.classList.remove('is-selected');
+      });
+      renderHierarchyTree();
+      renderInspector();
+      renderTransformGizmo();
+      renderHoverHighlight();
+      return;
+    }
     if (!el || !document.body.contains(el) || (el.getAttribute && el.getAttribute('data-ui-deleted') === '1')) return;
 
     if (state.selectedEl && state.selectedEl !== el) {
@@ -8422,8 +8625,11 @@
         if (inspInput) inspInput.value = nextText;
         renderHoverHighlight();
 
-        const saveResultPromise = applyWidgetTextEdit(ownerEl, nextText, Boolean(commit));
-        if (commit && saveResultPromise && typeof saveResultPromise.then === 'function') {
+        if (!commit) {
+          return;
+        }
+        const saveResultPromise = applyWidgetTextEdit(ownerEl, nextText, true);
+        if (saveResultPromise && typeof saveResultPromise.then === 'function') {
           saveResultPromise.then(result => {
             const fb = document.getElementById('wb-text-feedback');
             if (fb) {
@@ -10106,7 +10312,7 @@
           state.renamingEl
       );
       const modalOpen = Boolean(
-        document.querySelector('#wb-sprite-picker-modal.is-open, #wb-export-modal.is-open')
+        document.querySelector('#wb-sprite-picker-modal.is-open, #wb-export-ui-modal:not([hidden])')
       );
       const modKey = evt.ctrlKey || evt.metaKey;
       const lowerKey = String(evt.key || '').toLowerCase();
@@ -10124,7 +10330,7 @@
         }
         if (lowerKey === 'c' && !evt.shiftKey) {
           const selText = global.getSelection ? String(global.getSelection() || '').trim() : '';
-          if (!selText && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
+          if (!selText && state.inspectorMode === 'widget' && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
             evt.preventDefault();
             copySelectedWidget();
             return;
@@ -10139,7 +10345,7 @@
         }
         if (lowerKey === 'x' && !evt.shiftKey) {
           const selText = global.getSelection ? String(global.getSelection() || '').trim() : '';
-          if (!selText && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
+          if (!selText && state.inspectorMode === 'widget' && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
             evt.preventDefault();
             cutSelectedWidget();
             return;
@@ -10151,6 +10357,10 @@
         const modal = document.getElementById('wb-sprite-picker-modal');
         if (modal && modal.classList.contains('is-open')) {
           closeSpritePicker();
+        }
+        const exportModal = document.getElementById('wb-export-ui-modal');
+        if (exportModal && !exportModal.hidden) {
+          exportModal.hidden = true;
         }
         closeEntityContextMenu();
         closeTransformPopovers();
@@ -10197,6 +10407,7 @@
         (evt.key === 'Delete' || evt.key === 'Backspace') &&
         isEditMode() &&
         !isCleanMode() &&
+        state.inspectorMode === 'widget' &&
         state.selectedEl &&
         !isTyping &&
         !modalOpen
@@ -10387,11 +10598,8 @@
         const tf = getWidgetTransformState(state.selectedEl);
         const startVal = getTransformFieldNumericValue(tf, field);
         evt.preventDefault();
-        suppressNextScrubClick = true;
         state.hoverSuppressed = true;
         clearHoverHighlight();
-        document.body.classList.add('is-tf-scrubbing');
-        if (scrubWrap) scrubWrap.classList.add('is-scrubbing');
         tfScrub = {
           field,
           inp,
@@ -10400,7 +10608,7 @@
           startClientX: evt.clientX,
           lastClientX: evt.clientX,
           accumVal: startVal,
-          started: true,
+          started: false,
         };
         return;
       }
@@ -10757,10 +10965,42 @@
       }
     });
 
+    let activeDrag = null;
     global.addEventListener('blur', () => {
       if (canvasPanDrag) {
         canvasPanDrag = null;
         document.body.classList.remove('is-canvas-panning');
+      }
+      if (clScrub) {
+        const endedCl = clScrub;
+        clScrub = null;
+        document.body.classList.remove('is-tf-scrubbing');
+        if (endedCl.scrubWrap) endedCl.scrubWrap.classList.remove('is-scrubbing');
+        const val = endedCl.inp ? parseFloat(endedCl.inp.value) : Math.round(endedCl.accumVal);
+        if (Number.isFinite(val)) {
+          applyLabelFieldEdit(endedCl.field, val, true);
+        }
+      }
+      if (tfScrub) {
+        const endedScrub = tfScrub;
+        tfScrub = null;
+        document.body.classList.remove('is-tf-scrubbing');
+        if (endedScrub.scrubWrap) endedScrub.scrubWrap.classList.remove('is-scrubbing');
+        if (endedScrub.started && endedScrub.el) {
+          const tf = getWidgetTransformState(endedScrub.el);
+          saveWidgetTransformEdit(endedScrub.el, tf, true);
+        }
+      }
+      if (tfDrag) {
+        const ended = tfDrag;
+        tfDrag = null;
+        if (ended.started && ended.el) {
+          const tf = getWidgetTransformState(ended.el);
+          saveWidgetTransformEdit(ended.el, tf, true);
+        }
+      }
+      if (activeDrag) {
+        activeDrag = null;
       }
       if (state.canvasCamera.spacePanning) {
         state.canvasCamera.spacePanning = false;
@@ -10769,12 +11009,13 @@
         syncCanvasHud();
       }
       state.hoverSuppressed = false;
+      suppressNextScrubClick = false;
+      suppressNextCanvasClick = false;
       clearHoverHighlight();
       closeEntityContextMenu();
     });
 
     // Draggable green Unity-style 9-slice lines
-    let activeDrag = null;
     document.addEventListener('mousedown', evt => {
       const line = evt.target.closest && evt.target.closest('.slice9-line[data-slice-edge]');
       if (!line) return;

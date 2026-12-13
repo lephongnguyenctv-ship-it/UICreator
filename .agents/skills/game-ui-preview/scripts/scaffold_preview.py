@@ -139,7 +139,7 @@ def scaffold_preview(
     if force or not index_path.exists():
         index_path.write_text(
             STARTER_HTML.format(
-                title=title,
+                title=html.escape(title, quote=False),
                 title_attr=html.escape(title, quote=True),
                 catalog_rel=rel_catalog,
                 default_mode=default_mode,

@@ -220,8 +220,14 @@ async function main() {
 
         // Identify preview slug for saved ui-edits (merging optional ui-edits.json fallback under window.PIXELUI_EDITS)
         const pathParts = window.location.pathname.replace(/\\/g, '/').split('/').filter(Boolean);
-        const slug = pathParts.length >= 2 ? pathParts[pathParts.length - 2] : 'default';
-        const windowEdits = (window.PIXELUI_EDITS && window.PIXELUI_EDITS[slug]) || {};
+        const rawSlug = pathParts.length >= 2 ? pathParts[pathParts.length - 2] : 'default';
+        let slug = rawSlug;
+        try {
+          slug = decodeURIComponent(rawSlug);
+        } catch {
+          slug = rawSlug;
+        }
+        const windowEdits = (window.PIXELUI_EDITS && (window.PIXELUI_EDITS[slug] || window.PIXELUI_EDITS[rawSlug])) || {};
         const mergeEditBucket = key =>
           Object.assign(
             {},
@@ -827,43 +833,73 @@ async function main() {
           };
         }
 
+        function resolveLabelEditAndStyle(el, cs, cPath) {
+          const elemKids = Array.from(el.children).filter(c => !isInternalOverlay(c));
+          const INLINE_TAGS = new Set(['SPAN', 'STRONG', 'EM', 'B', 'I', 'SMALL', 'U']);
+          const innerEl =
+            elemKids.find(c => c.classList && c.classList.contains('px-cl-text-inner')) ||
+            (elemKids.length === 1 && INLINE_TAGS.has(elemKids[0].tagName) ? elemKids[0] : null);
+          const outerEdit = (cPath && labelEdits[cPath]) || null;
+          let innerEdit = null;
+          if (innerEl) {
+            const innerPath = getCanvasPath(innerEl);
+            innerEdit =
+              (innerPath && labelEdits[innerPath]) ||
+              (cPath && labelEdits[`${cPath}.0`]) ||
+              (cPath && labelEdits[`${cPath}/0`]) ||
+              null;
+          }
+          const mergedEdit = Object.assign({}, outerEdit || {}, innerEdit || {});
+          const styleEl = innerEl || el;
+          const styleCs = innerEl ? getComputedStyle(innerEl) : cs;
+          return { lblEdit: mergedEdit, styleEl, styleCs, innerEl };
+        }
+
         function extractTextProperties(el, cs, cPath) {
-          const lblEdit = labelEdits[cPath] || {};
+          const { lblEdit, styleEl, styleCs } = resolveLabelEditAndStyle(el, cs, cPath);
           const rawText = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
           const value = rawText.length > 0 ? rawText : ' ';
 
           const fontSize = Math.max(
             1,
-            Math.round(Number(lblEdit.fontSize) || parseFloat(cs.fontSize || '24') || 24)
+            Math.round(Number(lblEdit.fontSize) || parseFloat(styleCs.fontSize || cs.fontSize || '24') || 24)
           );
           const color = lblEdit.color
             ? lblEdit.color.toUpperCase()
-            : rgbToHexAndAlpha(cs.color).hex;
+            : rgbToHexAndAlpha(styleCs.color || cs.color).hex;
 
-          const fw = cs.fontWeight || '400';
+          const fw = styleCs.fontWeight || cs.fontWeight || '400';
           const isBold =
             lblEdit.bold !== undefined
               ? Boolean(lblEdit.bold)
               : fw === 'bold' || fw === 'bolder' || parseInt(fw, 10) >= 600;
           const isItalic =
-            lblEdit.italic !== undefined ? Boolean(lblEdit.italic) : cs.fontStyle === 'italic';
+            lblEdit.italic !== undefined
+              ? Boolean(lblEdit.italic)
+              : (styleCs.fontStyle || cs.fontStyle) === 'italic';
           const isUnderline =
             lblEdit.underline !== undefined
               ? Boolean(lblEdit.underline)
-              : (cs.textDecorationLine || cs.textDecoration || '').includes('underline');
+              : (styleCs.textDecorationLine || styleCs.textDecoration || '').includes('underline') ||
+                (cs.textDecorationLine || cs.textDecoration || '').includes('underline');
 
           let alignH = lblEdit.alignH || 'left';
           if (!lblEdit.alignH) {
-            const ta = (cs.textAlign || '').toLowerCase();
+            const ta = (styleCs.textAlign || cs.textAlign || '').toLowerCase();
             if (ta.includes('center')) alignH = 'center';
             else if (ta.includes('right') || ta.includes('end')) alignH = 'right';
             else alignH = 'left';
           }
           const alignV = lblEdit.alignV || 'middle';
 
-          const hasCssShadow = Boolean(cs.textShadow && cs.textShadow !== 'none');
+          const hasCssShadow = Boolean(
+            (styleCs.textShadow && styleCs.textShadow !== 'none') || (cs.textShadow && cs.textShadow !== 'none')
+          );
           const hasOutlineClass =
-            el.classList.contains('px-text-outline') || el.classList.contains('px-text-outline-lg');
+            el.classList.contains('px-text-outline') ||
+            el.classList.contains('px-text-outline-lg') ||
+            styleEl.classList.contains('px-text-outline') ||
+            styleEl.classList.contains('px-text-outline-lg');
           const outline =
             lblEdit.outline !== undefined ? Boolean(lblEdit.outline) : Boolean(hasOutlineClass || hasCssShadow);
           const shadow =
@@ -1040,11 +1076,13 @@ async function main() {
 
           if (isText) {
             const textProps = extractTextProperties(el, cs, cPath);
-            const lblEdit = labelEdits[cPath] || {};
+            const { lblEdit, styleCs } = resolveLabelEditAndStyle(el, cs, cPath);
+            const effOpacity =
+              parseFloat(cs.opacity || '1') * (styleCs !== cs ? parseFloat(styleCs.opacity || '1') : 1);
             const alpha =
               typeof lblEdit.alpha === 'number'
                 ? Math.round(lblEdit.alpha)
-                : Math.round(Math.max(0, Math.min(1, parseFloat(cs.opacity || '1'))) * 100);
+                : Math.round(Math.max(0, Math.min(1, effOpacity)) * 100);
             rawEntities.push({
               key: nodeKey,
               parentKey,

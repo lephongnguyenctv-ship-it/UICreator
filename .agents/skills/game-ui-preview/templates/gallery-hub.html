@@ -1300,11 +1300,12 @@
                   const f = String(rec.file || '');
                   const rawProjRel = String(catalog.project_root_rel || '').trim();
                   const projRel = rawProjRel ? (rawProjRel.endsWith('/') ? rawProjRel : rawProjRel + '/') : '../../';
+                  const isCatalogRel = /^(slices|imported|contact_sheets)\//i.test(f);
                   const imgSrc = /^(https?:|data:|\/|\.\.\/)/.test(f)
                     ? f
-                    : /^(Assets|assets|Tools|Sprite sheets)\//i.test(f)
-                      ? `./_catalog/${projRel}${f}`
-                      : `./_catalog/${f}`;
+                    : isCatalogRel
+                      ? `./_catalog/${f}`
+                      : `./_catalog/${projRel}${f}`;
                   const slice9 = Array.isArray(rec.slice_9) ? `9s:[${rec.slice_9.join(',')}]` : rec.category;
                   return `
                     <div class="sprite-card" data-lightbox-src="${esc(imgSrc)}" data-lightbox-title="${esc(rec.id)} (${rec.width}x${rec.height} · ${esc(rec.source_file)})">
@@ -1520,6 +1521,7 @@
       async function loadImportList(sourceOverride, opts = {}) {
         if (!state.serverOnline) return;
         const src = sourceOverride || state.importSource;
+        const reqSeq = (state.importListSeq = (state.importListSeq || 0) + 1);
         const mcpUrl = (document.getElementById('hub-import-mcp-url')?.value || '').trim();
         const localPath = (document.getElementById('hub-import-local-path')?.value || '').trim();
         const sourceRoot = (document.getElementById('hub-import-source-root')?.value || '').trim();
@@ -1532,6 +1534,9 @@
             body: JSON.stringify({ source: src, mcpUrl, localPath, forceRefresh }),
           });
           const data = await resp.json();
+          if (reqSeq !== state.importListSeq || state.importSource !== src) {
+            return;
+          }
           if (!data.ok) {
             setImportStatus(data.error || 'Failed to load .ui list.', 'error');
             return;
@@ -1553,6 +1558,9 @@
           const cacheNote = src === 'mcp' && data.cached ? ' (cached)' : '';
           setImportStatus(`Found ${state.importItems.length} .ui file(s)${cacheNote}. Select one or more to import.`, 'ok');
         } catch (err) {
+          if (reqSeq !== state.importListSeq || state.importSource !== src) {
+            return;
+          }
           setImportStatus(`Request failed: ${err}`, 'error');
         }
       }
