@@ -540,6 +540,360 @@ console.log(JSON.stringify({ errors, res, afterReload }));
             box_a_ents = [e for e in plan["entities"] if e.get("name") == "BoxA"]
             self.assertEqual(len(box_a_ents), 1)
 
+    def test_apply_ui_edits_persists_stretch_transform_offsets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            previews_root = Path(tmp) / "previews"
+            slug_dir = previews_root / "stretch-ui"
+            slug_dir.mkdir(parents=True)
+            (slug_dir / "index.html").write_text("<html><body></body></html>", encoding="utf-8")
+
+            payload = {
+                "transformEdits": {
+                    "0.0.1": {
+                        "posX": 0,
+                        "posY": 0,
+                        "width": 360,
+                        "height": 180,
+                        "left": -12.5,
+                        "right": 20,
+                        "top": 0,
+                        "bottom": 15.25,
+                        "anchorMin": [0, 0],
+                        "anchorMax": [1, 1],
+                        "pivot": [0.5, 0.5],
+                        "rotate": 0,
+                        "lockAspect": False,
+                        "aspectRatio": 2.0,
+                    }
+                }
+            }
+            normalized = ss.apply_ui_edits_in_place(previews_root, "stretch-ui", payload)
+            tf = normalized["transformEdits"]["0.0.1"]
+            self.assertEqual(tf["left"], -12.5)
+            self.assertEqual(tf["right"], 20)
+            self.assertEqual(tf["top"], 0)
+            self.assertEqual(tf["bottom"], 15.25)
+
+    def test_stretch_transform_modes_unity_craftland_playwright(self) -> None:
+        pw_cjs_path = str(_REPO_ROOT / "node_modules" / "playwright")
+        if not Path(pw_cjs_path).exists():
+            self.skipTest("playwright node_modules not installed")
+
+        templates_dir = _SCRIPTS_DIR.parent / "templates"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slug_dir = root / "previews" / "stretch-demo"
+            slug_dir.mkdir(parents=True)
+            shutil.copy2(templates_dir / "pixel-ui-kit.css", slug_dir / "pixel-ui-kit.css")
+            shutil.copy2(templates_dir / "pixel-ui-kit.js", slug_dir / "pixel-ui-kit.js")
+
+            (slug_dir / "ui-edits.js").write_text(
+                'window.PIXELUI_EDITS = window.PIXELUI_EDITS || {};\nwindow.PIXELUI_EDITS["stretch-demo"] = {};\n',
+                encoding="utf-8",
+            )
+            page_path = slug_dir / "index.html"
+            page_path.write_text(
+                """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="./pixel-ui-kit.css">
+  <style>
+    #game-canvas { position: relative; width: 1280px; height: 720px; }
+    .root-view { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; }
+    #parent-box { position: absolute; left: 100px; top: 100px; width: 400px; height: 200px; background: #223; }
+    #child-box { position: absolute; left: 152px; top: 52px; width: 96px; height: 96px; background: #48f; }
+  </style>
+</head>
+<body data-default-mode="edit" data-ui-profile="craftland" data-default-res="1280x720">
+  <header class="workbench-bar">
+    <div class="workbench-controls">
+      <button class="wb-btn is-active" data-wb-mode="edit">Edit UI</button>
+    </div>
+  </header>
+  <main class="workbench-stage">
+    <div id="game-canvas" style="position:relative;width:1280px;height:720px;">
+      <div class="root-view px-hud-layer px-cl-root is-active" data-ui-view="main" data-craftland-type="UIEmptyEntity" data-craftland-name="MainView">
+        <div id="parent-box" class="px-cl-node px-cl-empty" data-craftland-type="UIEmptyEntity" data-craftland-name="ParentBox" data-anchor-min="0.5,0.5" data-anchor-max="0.5,0.5" data-pivot="0.5,0.5">
+          <div id="child-box" class="px-cl-node px-cl-empty" data-craftland-type="UIEmptyEntity" data-craftland-name="ChildBox" data-anchor-min="0.5,0.5" data-anchor-max="0.5,0.5" data-pivot="0.5,0.5"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+  <script src="./ui-edits.js"></script>
+  <script src="./pixel-ui-kit.js"></script>
+</body>
+</html>
+""",
+                encoding="utf-8",
+            )
+
+            runner = root / "run_stretch_tests.mjs"
+            runner_src = r"""
+import fs from 'fs';
+import path from 'path';
+import { createRequire } from 'module';
+import { pathToFileURL } from 'url';
+const require = createRequire(import.meta.url);
+const { chromium } = require(__PW_PATH__);
+
+function resolveExe() {
+  const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '', 'AppData', 'Local');
+  const pwRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(localAppData, 'ms-playwright');
+  if (fs.existsSync(pwRoot)) {
+    for (const d of fs.readdirSync(pwRoot).filter(x => x.startsWith('chromium-') || x.startsWith('chromium_headless_shell-')).sort().reverse()) {
+      for (const rel of [path.join('chrome-win64', 'chrome.exe'), path.join('chrome-win', 'chrome.exe'), path.join('chrome-headless-shell-win64', 'chrome-headless-shell.exe'), path.join('chrome-linux', 'chrome')]) {
+        const full = path.join(pwRoot, d, rel);
+        if (fs.existsSync(full)) return full;
+      }
+    }
+  }
+  for (const sys of ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe']) {
+    if (fs.existsSync(sys)) return sys;
+  }
+  return undefined;
+}
+
+const pagePath = process.argv[2];
+const exePath = resolveExe();
+const browser = await chromium.launch({ headless: true, ...(exePath ? { executablePath: exePath } : {}) });
+const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+const errors = [];
+page.on('pageerror', err => errors.push(String(err)));
+await page.goto(pathToFileURL(pagePath).href, { waitUntil: 'load' });
+await page.waitForTimeout(150);
+
+const res = await page.evaluate(() => {
+  const out = {};
+  const parent = document.getElementById('parent-box');
+  const child = document.getElementById('child-box');
+  const readSlots = () => {
+    const slots = {};
+    ['x1', 'y1', 'x2', 'y2'].forEach(s => {
+      const cell = document.querySelector(`[data-tf-slot="${s}"]`);
+      const lbl = cell?.querySelector('label')?.textContent?.trim() || '';
+      const inp = cell?.querySelector('input[data-tf-input]');
+      slots[s] = {
+        label: lbl,
+        field: inp?.getAttribute('data-tf-input') || '',
+        val: Number(inp?.value),
+      };
+    });
+    const lockDisabled = Boolean(document.querySelector('[data-tf-lock-aspect]')?.disabled);
+    return { slots, lockDisabled };
+  };
+  const setField = (field, val) => {
+    const inp = document.querySelector(`[data-tf-input="${field}"]`);
+    if (!inp) throw new Error(`Missing field ${field}`);
+    inp.value = String(val);
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const clickPreset = (id, opts = {}) => {
+    const btn = document.querySelector(`[data-tf-preset-pick="${id}"]`);
+    if (!btn) throw new Error(`Missing preset ${id}`);
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: Boolean(opts.shiftKey), altKey: Boolean(opts.altKey) }));
+  };
+  const boxRel = (el, p) => {
+    const er = el.getBoundingClientRect();
+    const pr = p.getBoundingClientRect();
+    const z = (document.getElementById('game-canvas').getBoundingClientRect().width / 1280) || 1;
+    return {
+      left: Math.round((er.left - pr.left) / z),
+      top: Math.round((er.top - pr.top) / z),
+      width: Math.round(er.width / z),
+      height: Math.round(er.height / z),
+    };
+  };
+
+  window.PixelUI.selectElement(child);
+  // 1. Initial fixed center anchor -> PosX/PosY/Width/Height
+  out.fixed = readSlots();
+
+  // 2. Plain click Stretch-Both -> switches to Left/Top/Right/Bottom preserving 96x96 box (152, 52, 96, 96)
+  clickPreset('stretch-both');
+  out.stretchPlain = readSlots();
+  out.stretchPlainBox = boxRel(child, parent);
+
+  // 3. Alt+Click Stretch-Both -> Left=0, Top=0, Right=0, Bottom=0 and fills 400x200 parent
+  clickPreset('stretch-both', { altKey: true });
+  out.stretchAlt = readSlots();
+  out.stretchAltBox = boxRel(child, parent);
+
+  // 4. Edit Left/Right/Top/Bottom including negative Left (-10)
+  setField('left', -10);
+  setField('right', 30);
+  setField('top', 20);
+  setField('bottom', 40);
+  out.stretchEditedBox = boxRel(child, parent);
+
+  // 5. Resize parent from 400x200 -> 500x300 -> child must dynamically stretch to 480x240!
+  window.PixelUI.selectElement(parent);
+  setField('width', 500);
+  setField('height', 300);
+  out.childAfterParentGrow = boxRel(child, parent);
+  window.PixelUI.selectElement(child);
+  out.childSlotsAfterParentGrow = readSlots();
+
+  // 6. Horizontal stretch (Top-Stretch): Left / PosY / Right / Height
+  clickPreset('top-stretch', { altKey: true });
+  setField('left', 15);
+  setField('right', 25);
+  setField('height', 60);
+  setField('posY', -30);
+  out.topStretch = readSlots();
+  out.topStretchBoxBefore = boxRel(child, parent);
+  window.PixelUI.selectElement(parent);
+  setField('width', 600);
+  setField('height', 400);
+  out.topStretchBoxAfter = boxRel(child, parent);
+
+  // 7. Vertical stretch (Stretch-Right): PosX / Top / Width / Bottom
+  window.PixelUI.selectElement(child);
+  clickPreset('stretch-right', { altKey: true });
+  setField('width', 120);
+  setField('posX', -60);
+  setField('top', 10);
+  setField('bottom', 30);
+  out.stretchRight = readSlots();
+  out.stretchRightBoxBefore = boxRel(child, parent);
+  window.PixelUI.selectElement(parent);
+  setField('width', 700);
+  setField('height', 500);
+  out.stretchRightBoxAfter = boxRel(child, parent);
+
+  // 8. Custom split anchors (0.2..0.8, 0.25..0.75) -> Left/Top/Right/Bottom
+  window.PixelUI.selectElement(child);
+  setField('anchorMinX', 0.2);
+  setField('anchorMaxX', 0.8);
+  setField('anchorMinY', 0.25);
+  setField('anchorMaxY', 0.75);
+  out.customSplit = readSlots();
+  setField('left', 0);
+  setField('right', 0);
+  setField('top', 0);
+  setField('bottom', 0);
+  out.customSplitBox = boxRel(child, parent);
+
+  // 9. Shift+Click preset (Top-Left) -> sets anchor [0,1] + pivot [0,1] while keeping box intact!
+  const beforeShift = boxRel(child, parent);
+  clickPreset('top-left', { shiftKey: true });
+  const afterShift = boxRel(child, parent);
+  const tfAfterShift = window.PixelUI.getWidgetTransform(child);
+  out.shiftClickPreservedBox =
+    beforeShift.left === afterShift.left &&
+    beforeShift.top === afterShift.top &&
+    beforeShift.width === afterShift.width &&
+    beforeShift.height === afterShift.height;
+  out.shiftClickPivot = tfAfterShift.pivot;
+  out.backToFixed = readSlots();
+
+  // 10. Leave child as Full Stretch with margins (12, 18, 8, 22) for reload test
+  clickPreset('stretch-both', { altKey: true });
+  setField('left', 12);
+  setField('right', 18);
+  setField('top', 8);
+  setField('bottom', 22);
+  out.beforeReloadBox = boxRel(child, parent);
+  return out;
+});
+
+await page.reload({ waitUntil: 'load' });
+await page.waitForTimeout(150);
+
+const afterReload = await page.evaluate(() => {
+  const parent = document.getElementById('parent-box');
+  const child = document.getElementById('child-box');
+  window.PixelUI.selectElement(child);
+  const er = child.getBoundingClientRect();
+  const pr = parent.getBoundingClientRect();
+  const z = (document.getElementById('game-canvas').getBoundingClientRect().width / 1280) || 1;
+  return {
+    leftVal: Number(document.querySelector('[data-tf-input="left"]')?.value),
+    rightVal: Number(document.querySelector('[data-tf-input="right"]')?.value),
+    topVal: Number(document.querySelector('[data-tf-input="top"]')?.value),
+    bottomVal: Number(document.querySelector('[data-tf-input="bottom"]')?.value),
+    box: {
+      left: Math.round((er.left - pr.left) / z),
+      top: Math.round((er.top - pr.top) / z),
+      width: Math.round(er.width / z),
+      height: Math.round(er.height / z),
+    },
+  };
+});
+
+await browser.close();
+console.log(JSON.stringify({ errors, res, afterReload }));
+""".replace("__PW_PATH__", json.dumps(pw_cjs_path))
+            runner.write_text(runner_src, encoding="utf-8")
+
+            env = dict(os.environ)
+            env["NODE_PATH"] = str(_REPO_ROOT / "node_modules")
+            proc = subprocess.run(
+                ["node", str(runner), str(page_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"Playwright runner failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+            data = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(data["errors"], [], msg=f"Page errors: {data['errors']}")
+
+            r = data["res"]
+            # 1. Fixed anchor slots
+            self.assertEqual([r["fixed"]["slots"][k]["label"] for k in ("x1", "y1", "x2", "y2")], ["PosX", "PosY", "Width", "Height"])
+            self.assertFalse(r["fixed"]["lockDisabled"])
+
+            # 2. Plain click stretch-both: switches labels & keeps 96x96 box (152, 52, 96, 96 -> L=152, R=152, T=52, B=52)
+            self.assertEqual([r["stretchPlain"]["slots"][k]["label"] for k in ("x1", "y1", "x2", "y2")], ["Left", "Top", "Right", "Bottom"])
+            self.assertTrue(r["stretchPlain"]["lockDisabled"])
+            self.assertEqual(r["stretchPlain"]["slots"]["x1"]["val"], 152)
+            self.assertEqual(r["stretchPlain"]["slots"]["x2"]["val"], 152)
+            self.assertEqual(r["stretchPlain"]["slots"]["y1"]["val"], 52)
+            self.assertEqual(r["stretchPlain"]["slots"]["y2"]["val"], 52)
+            self.assertEqual(r["stretchPlainBox"], {"left": 152, "top": 52, "width": 96, "height": 96})
+
+            # 3. Alt+Click stretch-both: fills 400x200 with 0 margins
+            self.assertEqual([r["stretchAlt"]["slots"][k]["val"] for k in ("x1", "y1", "x2", "y2")], [0, 0, 0, 0])
+            self.assertEqual(r["stretchAltBox"], {"left": 0, "top": 0, "width": 400, "height": 200})
+
+            # 4. Edited margins (-10, 30, 20, 40) on 400x200 -> left=-10, top=20, width=380, height=140
+            self.assertEqual(r["stretchEditedBox"], {"left": -10, "top": 20, "width": 380, "height": 140})
+
+            # 5. Parent grows 400x200 -> 500x300 -> child stretches to 480x240, margins stay (-10, 20, 30, 40)
+            self.assertEqual(r["childAfterParentGrow"], {"left": -10, "top": 20, "width": 480, "height": 240})
+            self.assertEqual([r["childSlotsAfterParentGrow"]["slots"][k]["val"] for k in ("x1", "y1", "x2", "y2")], [-10, 20, 30, 40])
+
+            # 6. Top-Stretch: Left / PosY / Right / Height; parent 500x300 -> 600x400 stretches width 460 -> 560, height stays 60 pinned top
+            self.assertEqual([r["topStretch"]["slots"][k]["label"] for k in ("x1", "y1", "x2", "y2")], ["Left", "PosY", "Right", "Height"])
+            self.assertTrue(r["topStretch"]["lockDisabled"])
+            self.assertEqual(r["topStretchBoxBefore"], {"left": 15, "top": 0, "width": 460, "height": 60})
+            self.assertEqual(r["topStretchBoxAfter"], {"left": 15, "top": 0, "width": 560, "height": 60})
+
+            # 7. Stretch-Right: PosX / Top / Width / Bottom; parent 600x400 -> 700x500 stretches height 360 -> 460, pinned right (left 480 -> 580)
+            self.assertEqual([r["stretchRight"]["slots"][k]["label"] for k in ("x1", "y1", "x2", "y2")], ["PosX", "Top", "Width", "Bottom"])
+            self.assertTrue(r["stretchRight"]["lockDisabled"])
+            self.assertEqual(r["stretchRightBoxBefore"], {"left": 480, "top": 10, "width": 120, "height": 360})
+            self.assertEqual(r["stretchRightBoxAfter"], {"left": 580, "top": 10, "width": 120, "height": 460})
+
+            # 8. Custom split anchors [0.2..0.8] x [0.25..0.75] on 700x500 with 0 insets -> left=140, top=125, width=420, height=250
+            self.assertEqual([r["customSplit"]["slots"][k]["label"] for k in ("x1", "y1", "x2", "y2")], ["Left", "Top", "Right", "Bottom"])
+            self.assertEqual(r["customSplitBox"], {"left": 140, "top": 125, "width": 420, "height": 250})
+
+            # 9. Shift+Click Top-Left sets pivot [0,1] and preserves box, switching back to PosX/PosY/Width/Height
+            self.assertTrue(r["shiftClickPreservedBox"])
+            self.assertEqual(r["shiftClickPivot"], [0, 1])
+            self.assertEqual([r["backToFixed"]["slots"][k]["label"] for k in ("x1", "y1", "x2", "y2")], ["PosX", "PosY", "Width", "Height"])
+            self.assertFalse(r["backToFixed"]["lockDisabled"])
+
+            # 10. Reload persistence (parent 700x500, child L=12, R=18, T=8, B=22 -> 670x470)
+            ar = data["afterReload"]
+            self.assertEqual([ar["leftVal"], ar["rightVal"], ar["topVal"], ar["bottomVal"]], [12, 18, 8, 22])
+            self.assertEqual(ar["box"], r["beforeReloadBox"])
+            self.assertEqual(ar["box"], {"left": 12, "top": 8, "width": 670, "height": 470})
+
 
 if __name__ == "__main__":
     unittest.main()

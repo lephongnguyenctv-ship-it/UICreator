@@ -809,10 +809,18 @@ def apply_ui_edits_in_place(previews_root: Path, slug: str, edits_payload: dict[
                 entry["posY"] = _clean_transform_number(tf_obj["posY"], 0)
             if "width" in tf_obj:
                 w = float(_clean_transform_number(tf_obj["width"], 1))
-                entry["width"] = _clean_transform_number(max(1.0, w), 1)
+                entry["width"] = _clean_transform_number(max(0.0, w), 1)
             if "height" in tf_obj:
                 h = float(_clean_transform_number(tf_obj["height"], 1))
-                entry["height"] = _clean_transform_number(max(1.0, h), 1)
+                entry["height"] = _clean_transform_number(max(0.0, h), 1)
+            if "left" in tf_obj:
+                entry["left"] = _clean_transform_number(tf_obj["left"], 0)
+            if "right" in tf_obj:
+                entry["right"] = _clean_transform_number(tf_obj["right"], 0)
+            if "top" in tf_obj:
+                entry["top"] = _clean_transform_number(tf_obj["top"], 0)
+            if "bottom" in tf_obj:
+                entry["bottom"] = _clean_transform_number(tf_obj["bottom"], 0)
             if "rotate" in tf_obj:
                 entry["rotate"] = _clean_transform_number(tf_obj["rotate"], 0)
             if "anchorMin" in tf_obj:
