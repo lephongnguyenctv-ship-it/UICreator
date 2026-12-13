@@ -335,7 +335,9 @@
     const canvas = document.getElementById('game-canvas');
     if (!canvas) return;
     function walkSnap(parent, prefix) {
-      const kids = Array.from(parent.children).filter(c => !isInternalOverlayElement(c));
+      const kids = Array.from(parent.children).filter(
+        c => !isInternalOverlayElement(c) && !(c.hasAttribute && c.hasAttribute('data-ui-clone-id'))
+      );
       if (!state.origChildrenOrder.has(parent) && kids.length > 0) {
         state.origChildrenOrder.set(parent, kids.slice());
       }
@@ -4219,7 +4221,7 @@
     return Promise.resolve({ ok: false });
   }
 
-  const EDIT_MAP_KEYS = ['textEdits', 'spriteEdits', 'transformEdits', 'tintEdits', 'labelEdits', 'imageEdits'];
+  const EDIT_MAP_KEYS = ['textEdits', 'spriteEdits', 'transformEdits', 'tintEdits', 'labelEdits', 'imageEdits', 'nameEdits'];
 
   function showWorkbenchToast(message) {
     if (isCleanMode() || !document.body) return;
@@ -4252,6 +4254,7 @@
     if (!cloneRoot || !cloneId) return;
     const baseKey = `clone:${cloneId}`;
     cloneRoot.setAttribute('data-ui-clone-id', cloneId);
+    cloneRoot.setAttribute('data-wb-path', baseKey);
     state.origCanvasPaths.set(cloneRoot, baseKey);
     state.pathToOrigEl.set(baseKey, cloneRoot);
     function walkClone(parent, subPrefix) {
@@ -4259,6 +4262,7 @@
       kids.forEach((child, idx) => {
         const sub = subPrefix ? `${subPrefix}.${idx}` : String(idx);
         const fullKey = `${baseKey}/${sub}`;
+        child.setAttribute('data-wb-path', fullKey);
         state.origCanvasPaths.set(child, fullKey);
         state.pathToOrigEl.set(fullKey, child);
         walkClone(child, sub);
@@ -4288,6 +4292,9 @@
     if (!root) return;
     root.removeAttribute('data-ui-deleted');
     root.removeAttribute('data-ui-clone-id');
+    root.removeAttribute('data-wb-path');
+    root.removeAttribute('data-wb-created');
+    root.removeAttribute('data-craftland-id');
     root.classList.remove('px-selected-element', 'is-hovered', 'is-pressed');
     if (root.id) root.removeAttribute('id');
     root.querySelectorAll('.px-tint-overlay, .px-grad-overlay, #__px_transform_gizmo__, #__verify_annotations__').forEach(ov => {
@@ -4296,6 +4303,9 @@
     root.querySelectorAll('*').forEach(node => {
       node.removeAttribute('data-ui-deleted');
       node.removeAttribute('data-ui-clone-id');
+      node.removeAttribute('data-wb-path');
+      node.removeAttribute('data-wb-created');
+      node.removeAttribute('data-craftland-id');
       node.classList.remove('px-selected-element', 'is-hovered', 'is-pressed');
       if (node.id) node.removeAttribute('id');
     });
@@ -4340,10 +4350,28 @@
     const cloneSpecs = Array.isArray(edits.clones) ? edits.clones : [];
     const deletedPaths = Array.isArray(edits.deletedPaths) ? edits.deletedPaths : [];
 
-    let cloneCount = 0;
+    const orderCount = state.orderEditsApplied ? 0 : applySavedOrderEdits(edits.orderEdits || {});
+    if (Object.keys(edits.orderEdits || {}).length > 0) {
+      state.orderEditsApplied = true;
+    }
+
+    // Pass 1: instantiate clones whose source/parent already exist (before any structureOps delete originals)
+    const instantiatedCloneIds = new Set();
     cloneSpecs.forEach(spec => {
-      if (instantiateCloneSpec(spec)) cloneCount += 1;
+      if (spec && spec.id && instantiateCloneSpec(spec)) {
+        instantiatedCloneIds.add(spec.id);
+      }
     });
+
+    const structureCount = applySavedStructureOps(edits.structureOps || []);
+
+    // Pass 2: instantiate clones referencing workbench-created structureOps nodes (wb_n*)
+    cloneSpecs.forEach(spec => {
+      if (spec && spec.id && !instantiatedCloneIds.has(spec.id) && instantiateCloneSpec(spec)) {
+        instantiatedCloneIds.add(spec.id);
+      }
+    });
+    const cloneCount = instantiatedCloneIds.size;
 
     let deletedCount = 0;
     deletedPaths.forEach(pathKey => {
@@ -4360,11 +4388,6 @@
     const tintEntries = Object.entries(edits.tintEdits || {});
     const labelEntries = Object.entries(edits.labelEdits || {});
     const imageEntries = Object.entries(edits.imageEdits || {});
-    const orderCount = state.orderEditsApplied ? 0 : applySavedOrderEdits(edits.orderEdits || {});
-    if (Object.keys(edits.orderEdits || {}).length > 0) {
-      state.orderEditsApplied = true;
-    }
-    const structureCount = applySavedStructureOps(edits.structureOps || []);
     const nameCount = applySavedNameEdits(edits.nameEdits || {});
     state.uiEditsAppliedOnce = true;
 

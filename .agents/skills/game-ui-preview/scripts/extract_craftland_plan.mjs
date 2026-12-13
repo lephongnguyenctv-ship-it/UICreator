@@ -264,7 +264,11 @@ async function main() {
         const origPathToEl = new Map();
         const origKidsMap = new WeakMap();
         (function snapOrig(parent, prefix) {
-          const kids = Array.from(parent.children).filter(c => !isDomPathOverlay(c));
+          const kids = Array.from(parent.children).filter(
+            c =>
+              !isDomPathOverlay(c) &&
+              !(c.hasAttribute && (c.hasAttribute('data-ui-clone-id') || c.hasAttribute('data-wb-created')))
+          );
           origKidsMap.set(parent, kids);
           kids.forEach((child, idx) => {
             const p = prefix ? `${prefix}.${idx}` : String(idx);
@@ -338,6 +342,7 @@ async function main() {
           if (!el || el.nodeType !== 1) return true;
           if (isInternalOverlay(el)) return true;
           if (el.hidden) return true;
+          if (el.getAttribute('data-ui-deleted') === '1') return true;
           if (el.getAttribute('data-export-ignore') === 'true') return true;
           if (el.getAttribute('data-render-mode') === 'wireframe') return true;
           if (el.hasAttribute('data-ui-view') && activeViewEl && el !== activeViewEl) return true;
