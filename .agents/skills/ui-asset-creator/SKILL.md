@@ -80,6 +80,21 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/ui-asset-cre
   -PreviewPath "<scratch_dir>/<piece_slug>_trim_preview.png"
 ```
 
+### Already-Transparent UI Piece (Pass-Through, Aspect Preserved)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/ui-asset-creator/scripts/process_asset.ps1" `
+  -InputPath "<transparent_png_path>" `
+  -OutputPath "assets/<project>/<piece_slug>.png" `
+  -Mode alpha `
+  -Aspect preserve `
+  -Size 128 `
+  -Padding 2 `
+  -KeepAllComponents `
+  -PreviewPath "<scratch_dir>/<piece_slug>_preview.png"
+```
+*(With `-Mode auto`, PNGs whose corners already have `A <= 16` automatically select `alpha`.)*
+
 ### Compress an Existing PNG Standalone
 
 ```powershell
@@ -92,12 +107,13 @@ node ".agents/skills/ui-asset-creator/scripts/compress_png.mjs" "<input.png>" "<
 
 | Flag | Default | Purpose |
 | :--- | :--- | :--- |
-| `-Mode` | `auto` | Background removal mode: `auto` (detects corners), `white` (border flood-fill + 2px anti-fringe), `green` (`#00FF00`), or `magenta` (`#FF00FF`). Always use `green`/`magenta` for pure-white tintable assets. |
-| `-Aspect` | `square` | `square` pads cutout to `1:1` canvas before Bicubic Sharper resizing; `preserve` keeps the cropped aspect ratio. |
+| `-Mode` | `auto` | Background removal mode: `auto` (detects corners), `alpha` (pass-through for already-transparent PNGs; auto-detected when corners have `A <= 16`), `white` (border flood-fill + 2px anti-fringe), `green` (`#00FF00`), or `magenta` (`#FF00FF`). Always use `green`/`magenta` for pure-white tintable assets. |
+| `-Aspect` | `square` | `square` pads cutout to `1:1` canvas before Bicubic Sharper resizing; `preserve` keeps the cropped aspect ratio; `stretch` resizes the tight crop directly to `Size × Size` with no aspect padding. |
 | `-Size` | `256` | Target side length (`square`) or max dimension (`preserve` / `-PreserveCanvas`). Set `0` with `-Aspect preserve` or `-PreserveCanvas` to keep native resolution. |
 | `-Margin` | `14` | Outer transparent margin (at `256px`, scaled proportionally with `-Size`) in `square` mode. |
 | `-Padding` | `12` | Source-pixel padding around the tight foreground bounding box before aspect-padding. |
-| `-KeepAllComponents` | `$false` | Keep secondary foreground islands (`>= 0.5%` of main sprite area). By default keeps only the largest connected component to strip watermarks. |
+| `-KeepAllComponents` | `$false` | Keep secondary foreground islands (`>= -MinComponentRatio` of main sprite area). By default keeps only the largest connected component to strip watermarks. |
+| `-MinComponentRatio` | `0.005` | Minimum area ratio relative to the largest component when `-KeepAllComponents` is set (raise e.g. to `0.05` to drop small corner watermarks while keeping multi-part sprites). |
 | `-PreserveCanvas` | `$false` | Skip tight-bbox cropping and recentering so multi-color split layers preserve exact source pixel coordinates and stack pixel-for-pixel in Craftland. |
 | `-WhiteFloor` | `$false` | Check opaque foreground luminance (`mean`, `p10`, `min`) and warn if `p10 < -WhiteFloorThreshold` (mid-grey asset that will multiply-tint muddy in-engine). |
 | `-WhiteFloorThreshold` | `208` | Luminance floor (`0–255`) used by `-WhiteFloor` (default `208` = `#D0D0D0`). |

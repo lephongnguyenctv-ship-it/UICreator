@@ -6,12 +6,13 @@
 param(
     [Parameter(Mandatory=$true)][string]$InputPath,
     [Parameter(Mandatory=$true)][string]$OutputPath,
-    [ValidateSet('auto','white','green','magenta')][string]$Mode = 'auto',
-    [ValidateSet('square','preserve')][string]$Aspect = 'square',
+    [ValidateSet('auto','alpha','white','green','magenta')][string]$Mode = 'auto',
+    [ValidateSet('square','preserve','stretch')][string]$Aspect = 'square',
     [int]$Size = 256,
     [int]$Margin = 14,
     [int]$Padding = 12,
     [switch]$KeepAllComponents,
+    [double]$MinComponentRatio = 0.005,
     [switch]$PreserveCanvas,
     [switch]$WhiteFloor,
     [int]$WhiteFloorThreshold = 208,
@@ -173,14 +174,16 @@ public static class UiAssetProcessor {
 
     private static string DetectCornerMode(byte[] bytes, int stride, int w, int h) {
         int[,] pts = { { 0, 0 }, { w - 1, 0 }, { 0, h - 1 }, { w - 1, h - 1 } };
-        int whiteVotes = 0, greenVotes = 0, magentaVotes = 0;
+        int alphaVotes = 0, whiteVotes = 0, greenVotes = 0, magentaVotes = 0;
         for (int i = 0; i < 4; i++) {
             int off = pts[i, 1] * stride + pts[i, 0] * 4;
-            int b = bytes[off], g = bytes[off + 1], r = bytes[off + 2];
-            if (r >= 220 && g >= 220 && b >= 220) whiteVotes++;
+            int b = bytes[off], g = bytes[off + 1], r = bytes[off + 2], a = bytes[off + 3];
+            if (a <= 16) alphaVotes++;
+            else if (r >= 220 && g >= 220 && b >= 220) whiteVotes++;
             else if (g - Math.Max(r, b) > 40) greenVotes++;
             else if (Math.Min(r, b) - g > 40) magentaVotes++;
         }
+        if (alphaVotes >= 3) return "alpha";
         if (greenVotes >= whiteVotes && greenVotes >= magentaVotes && greenVotes > 0) return "green";
         if (magentaVotes >= whiteVotes && magentaVotes >= greenVotes && magentaVotes > 0) return "magenta";
         return "white";
@@ -211,6 +214,7 @@ public static class UiAssetProcessor {
         int margin,
         int padding,
         bool keepAllComponents,
+        double minComponentRatio,
         bool preserveCanvas,
         bool whiteFloor,
         int whiteFloorThreshold,
@@ -319,7 +323,7 @@ public static class UiAssetProcessor {
                             }
                         }
                     }
-                } else {
+                } else if (activeMode == "green" || activeMode == "magenta") {
                     // Chroma key removal: green (#00FF00) or magenta (#FF00FF)
                     bool isMagenta = (activeMode == "magenta");
                     for (int y = 0; y < h; y++) {
@@ -396,7 +400,7 @@ public static class UiAssetProcessor {
                 keepComp[bestId] = true;
                 int keptCount = 1;
                 if (keepAllComponents) {
-                    int minArea = Math.Max(25, (int)Math.Round(bestSize * 0.005));
+                    int minArea = Math.Max(25, (int)Math.Round(bestSize * minComponentRatio));
                     for (int cid = 1; cid <= curId; cid++) {
                         if (cid != bestId && compSizes[cid] >= minArea) {
                             keepComp[cid] = true;
@@ -484,6 +488,12 @@ public static class UiAssetProcessor {
                             }
                             finalBmp = DownsampleBicubicSharper(squareFull, targetSize, targetSize);
                         }
+                    } else if (!preserveCanvas && aspect == "stretch") {
+                        int targetSize = size > 0 ? size : Math.Max(cw, ch);
+                        if (powerOfTwo) {
+                            targetSize = potMode == "pad" ? NextPow2(targetSize) : NearestPow2(targetSize);
+                        }
+                        finalBmp = (targetSize != cw || targetSize != ch) ? DownsampleBicubicSharper(cropped, targetSize, targetSize) : new Bitmap(cropped);
                     } else {
                         // Preserve aspect ratio (or full canvas when preserveCanvas is true)
                         int dstW = cw;
@@ -595,6 +605,7 @@ try {
         $Margin,
         $Padding,
         [bool]$KeepAllComponents,
+        $MinComponentRatio,
         [bool]$PreserveCanvas,
         [bool]$WhiteFloor,
         $WhiteFloorThreshold,
@@ -603,7 +614,7 @@ try {
     )
     Write-Output $summary
     if ($WhiteFloor -and $summary -match 'WhiteFloor=WARN_BELOW_FLOOR') {
-        Write-Warning "Pure-white luminance check failed (p10 < $WhiteFloorThreshold / #D0D0D0). This asset may multiply-tint muddy in Craftland — re-prompt brighter pure white (#FFFFFF) or inspect before shipping."
+        Write-Warning "Pure-white luminance check failed (p10 < $WhiteFloorThreshold / #D0D0D0). This asset may multiply-tint muddy in Craftland -- re-prompt brighter pure white (#FFFFFF) or inspect before shipping."
     }
 
     if (-not $Lossless) {
