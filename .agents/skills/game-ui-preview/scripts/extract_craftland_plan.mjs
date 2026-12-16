@@ -662,31 +662,208 @@ async function main() {
           return null;
         }
 
-        function parseRotateDeg(el, cs) {
+        function normalizeAngle180(deg) {
+          if (!Number.isFinite(deg)) return 0;
+          let a = ((deg % 360) + 360) % 360;
+          if (a > 180) a -= 360;
+          a = Math.round(a * 100) / 100;
+          if (Math.abs(a) < 1e-4) return 0;
+          if (Math.abs(a + 180) < 1e-4) return 180;
+          return a;
+        }
+
+        function parseCssTransformMatrix(transformStr) {
+          const identity = {
+            a: 1,
+            b: 0,
+            c: 0,
+            d: 1,
+            tx: 0,
+            ty: 0,
+            sxMag: 1,
+            syMag: 1,
+            isIdentityLinear: true,
+          };
+          if (!transformStr || transformStr === 'none') return identity;
+          const m2 = String(transformStr).match(/^matrix\(\s*([^)]+)\s*\)$/i);
+          let a = 1;
+          let b = 0;
+          let c = 0;
+          let d = 1;
+          let tx = 0;
+          let ty = 0;
+          if (m2) {
+            const vals = m2[1].split(',').map(s => parseFloat(s.trim()));
+            if (vals.length >= 6 && vals.slice(0, 6).every(Number.isFinite)) {
+              [a, b, c, d, tx, ty] = vals;
+            } else {
+              return identity;
+            }
+          } else {
+            const m3 = String(transformStr).match(/^matrix3d\(\s*([^)]+)\s*\)$/i);
+            if (!m3) return identity;
+            const vals = m3[1].split(',').map(s => parseFloat(s.trim()));
+            if (vals.length >= 16 && vals.slice(0, 16).every(Number.isFinite)) {
+              a = vals[0];
+              b = vals[1];
+              c = vals[4];
+              d = vals[5];
+              tx = vals[12];
+              ty = vals[13];
+            } else {
+              return identity;
+            }
+          }
+          const sxMag = Math.hypot(a, b) || 1;
+          const syMag = Math.hypot(c, d) || 1;
+          const isIdentityLinear =
+            Math.abs(a - 1) <= 1e-4 &&
+            Math.abs(b) <= 1e-4 &&
+            Math.abs(c) <= 1e-4 &&
+            Math.abs(d - 1) <= 1e-4;
+          return { a, b, c, d, tx, ty, sxMag, syMag, isIdentityLinear };
+        }
+
+        function parseCssRotatePropDeg(el, cs) {
           const raw = (el && el.style && el.style.rotate) || (cs && cs.rotate) || '';
           if (!raw || raw === 'none') return 0;
-          const m = String(raw).match(/(-?[\d.]+)\s*(deg|rad|turn)?/i);
+          const str = String(raw).trim();
+          const m =
+            str.match(/(-?[\d.eE+-]+)\s*(deg|rad|grad|turn)\b/i) ||
+            str.match(/^(-?[\d.eE+-]+)$/);
           if (!m) return 0;
           const val = parseFloat(m[1]);
           if (!Number.isFinite(val)) return 0;
           const unit = (m[2] || 'deg').toLowerCase();
-          if (unit === 'rad') return Math.round(((val * 180) / Math.PI) * 100) / 100;
-          if (unit === 'turn') return Math.round(val * 360 * 100) / 100;
-          return Math.round(val * 100) / 100;
+          if (unit === 'rad') return normalizeAngle180((val * 180) / Math.PI);
+          if (unit === 'grad') return normalizeAngle180(val * 0.9);
+          if (unit === 'turn') return normalizeAngle180(val * 360);
+          return normalizeAngle180(val);
         }
 
-        function measureUnrotatedRect(el, cs) {
+        function isPxImgClass(el) {
+          return Boolean(
+            el &&
+              el.classList &&
+              (el.classList.contains('px-img-simple') ||
+                el.classList.contains('px-img-tiled') ||
+                el.classList.contains('px-img-fit') ||
+                el.classList.contains('px-img-filled'))
+          );
+        }
+
+        function usesPxFlipScaleOnSelf(el) {
+          return Boolean(
+            el &&
+              el.classList &&
+              el.classList.contains('px-flip-active') &&
+              (el.tagName === 'IMG' || (!el.classList.contains('px-9slice--hd') && !isPxImgClass(el)))
+          );
+        }
+
+        function isNonHdPxFlipCounterChild(el) {
+          const p = el && el.parentElement;
+          return Boolean(
+            p &&
+              p.classList &&
+              p.classList.contains('px-flip-active') &&
+              p.tagName !== 'IMG' &&
+              !p.classList.contains('px-9slice--hd') &&
+              !isPxImgClass(p) &&
+              el.classList &&
+              !el.classList.contains('px-tint-overlay') &&
+              !el.classList.contains('px-grad-overlay')
+          );
+        }
+
+        function parseCssScaleProp(el, cs) {
+          if (usesPxFlipScaleOnSelf(el) || isNonHdPxFlipCounterChild(el)) {
+            return { sx: 1, sy: 1, hasScale: false };
+          }
+          const raw = (cs && cs.scale) || (el && el.style && el.style.scale) || '';
+          if (!raw || raw === 'none') return { sx: 1, sy: 1, hasScale: false };
+          const parts = String(raw)
+            .trim()
+            .split(/\s+/)
+            .map(s => {
+              if (s.endsWith('%')) {
+                const p = parseFloat(s);
+                return Number.isFinite(p) ? p / 100 : NaN;
+              }
+              return parseFloat(s);
+            })
+            .filter(Number.isFinite);
+          if (parts.length === 0) return { sx: 1, sy: 1, hasScale: false };
+          const sx = parts[0];
+          const sy = parts.length >= 2 ? parts[1] : sx;
+          const hasScale = Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4;
+          return { sx, sy, hasScale };
+        }
+
+        function decomposeCss2dTransform(el, cs) {
+          const rotatePropDeg = parseCssRotatePropDeg(el, cs);
+          const { sx, sy, hasScale } = parseCssScaleProp(el, cs);
+          const mt = parseCssTransformMatrix((cs && cs.transform) || (el && el.style && el.style.transform) || '');
+
+          const rad = (rotatePropDeg * Math.PI) / 180;
+          const cr = Math.cos(rad);
+          const sr = Math.sin(rad);
+          const r00 = cr * sx;
+          const r01 = -sr * sy;
+          const r10 = sr * sx;
+          const r11 = cr * sy;
+
+          const a = r00 * mt.a + r01 * mt.b;
+          const c = r00 * mt.c + r01 * mt.d;
+          const b = r10 * mt.a + r11 * mt.b;
+          const d = r10 * mt.c + r11 * mt.d;
+
+          const det = a * d - b * c;
+          if (Math.abs(det) < 1e-8) {
+            return { cssRotateDeg: 0, cssFlipX: false, cssFlipY: false, mt, hasScale, rotatePropDeg };
+          }
+          if (det > 0) {
+            const cssRotateDeg = normalizeAngle180((Math.atan2(b, a) * 180) / Math.PI);
+            return { cssRotateDeg, cssFlipX: false, cssFlipY: false, mt, hasScale, rotatePropDeg };
+          }
+          // Reflection (det < 0): compare R(theta)*S(-1,1) vs R(theta)*S(1,-1) and pick smaller |theta|
+          const thetaX = normalizeAngle180((Math.atan2(-b, -a) * 180) / Math.PI);
+          const thetaY = normalizeAngle180((Math.atan2(b, a) * 180) / Math.PI);
+          if (Math.abs(thetaX) <= Math.abs(thetaY)) {
+            return { cssRotateDeg: thetaX, cssFlipX: true, cssFlipY: false, mt, hasScale, rotatePropDeg };
+          }
+          return { cssRotateDeg: thetaY, cssFlipX: false, cssFlipY: true, mt, hasScale, rotatePropDeg };
+        }
+
+        function measureUnrotatedRect(el, cs, cssDecomp = null) {
+          const decomp = cssDecomp || decomposeCss2dTransform(el, cs);
           const prevInlineRotate = el && el.style ? el.style.rotate : '';
-          const hasRotate = Boolean(
+          const prevInlineScale = el && el.style ? el.style.scale : '';
+          const prevInlineTransform = el && el.style ? el.style.transform : '';
+          const hasRotateProp = Boolean(
             (prevInlineRotate && prevInlineRotate !== 'none' && prevInlineRotate !== '0deg') ||
               (cs && cs.rotate && cs.rotate !== 'none' && cs.rotate !== '0deg')
           );
-          if (!hasRotate) {
+          const hasScaleProp = Boolean(
+            decomp.hasScale ||
+              usesPxFlipScaleOnSelf(el) ||
+              isNonHdPxFlipCounterChild(el) ||
+              (prevInlineScale && prevInlineScale !== 'none')
+          );
+          const hasMatrixLinear = Boolean(decomp.mt && !decomp.mt.isIdentityLinear);
+          if (!hasRotateProp && !hasScaleProp && !hasMatrixLinear) {
             return el.getBoundingClientRect();
           }
-          el.style.rotate = '0deg';
+          if (hasRotateProp) el.style.rotate = '0deg';
+          if (hasScaleProp) el.style.scale = 'none';
+          if (hasMatrixLinear) {
+            const { sxMag, syMag, tx, ty } = decomp.mt;
+            el.style.transform = `matrix(${sxMag}, 0, 0, ${syMag}, ${tx}, ${ty})`;
+          }
           const rect = el.getBoundingClientRect();
-          el.style.rotate = prevInlineRotate;
+          if (hasMatrixLinear) el.style.transform = prevInlineTransform;
+          if (hasScaleProp) el.style.scale = prevInlineScale;
+          if (hasRotateProp) el.style.rotate = prevInlineRotate;
           return rect;
         }
 
@@ -752,7 +929,7 @@ async function main() {
           return { anchorMin: [ax, ay], anchorMax: [ax, ay] };
         }
 
-        function computeCraftlandTransform(el, cs, elRect, parentRect, cPath, isFullBleedChild = false) {
+        function computeCraftlandTransform(el, cs, elRect, parentRect, cPath, isFullBleedChild = false, cssDecomp = null) {
           const tfEdit = transformEdits[cPath] || null;
           const Wp = Math.max(1, parentRect.width);
           const Hp = Math.max(1, parentRect.height);
@@ -765,7 +942,8 @@ async function main() {
           let aMin = [0.5, 0.5];
           let aMax = [0.5, 0.5];
           let pivot = [0.5, 0.5];
-          let rotate = parseRotateDeg(el, cs);
+          const decomp = cssDecomp || decomposeCss2dTransform(el, cs);
+          let cssRotateDeg = decomp.cssRotateDeg;
 
           const hasExplicitTfAnchor = Boolean(
             tfEdit &&
@@ -801,8 +979,10 @@ async function main() {
           }
 
           if (tfEdit && tfEdit.rotate !== undefined) {
-            rotate = numOr(tfEdit.rotate, rotate);
+            cssRotateDeg = numOr(tfEdit.rotate, cssRotateDeg);
           }
+          // Craftland/Unity UI Z-rotation is counter-clockwise; CSS rotate is clockwise.
+          const rotate = normalizeAngle180(-cssRotateDeg);
 
           const Wa = (aMax[0] - aMin[0]) * Wp;
           const Ha = (aMax[1] - aMin[1]) * Hp;
@@ -977,7 +1157,8 @@ async function main() {
           if (shouldSkipElement(el)) return;
 
           const cs = getComputedStyle(el);
-          const elRect = measureUnrotatedRect(el, cs);
+          const cssDecomp = decomposeCss2dTransform(el, cs);
+          const elRect = measureUnrotatedRect(el, cs, cssDecomp);
           const cPath = getCanvasPath(el);
 
           // Check for unsupported CSS features to report as advisory warnings
@@ -1028,7 +1209,7 @@ async function main() {
             Math.abs(elRect.height - parentRect.height) <= 2.5 &&
             cs.position === 'absolute';
 
-          const transform = computeCraftlandTransform(el, cs, elRect, parentRect, cPath, isFullBleed);
+          const transform = computeCraftlandTransform(el, cs, elRect, parentRect, cPath, isFullBleed, cssDecomp);
 
           const unsupportedType =
             el.getAttribute('data-craftland-unsupported') === 'true'
@@ -1105,6 +1286,23 @@ async function main() {
           const imgEdit = imageEdits[cPath] || {};
 
           if (isBtn) {
+            const domFlipX =
+              el.classList.contains('px-flip-active') &&
+              (el.style.getPropertyValue('--px-flip-x') || cs.getPropertyValue('--px-flip-x') || '').trim() === '-1';
+            const domFlipY =
+              el.classList.contains('px-flip-active') &&
+              (el.style.getPropertyValue('--px-flip-y') || cs.getPropertyValue('--px-flip-y') || '').trim() === '-1';
+            const effBtnFlipX =
+              typeof imgEdit.flipX === 'boolean' ? imgEdit.flipX : Boolean(domFlipX) !== Boolean(cssDecomp.cssFlipX);
+            const effBtnFlipY =
+              typeof imgEdit.flipY === 'boolean' ? imgEdit.flipY : Boolean(domFlipY) !== Boolean(cssDecomp.cssFlipY);
+            if (effBtnFlipX !== effBtnFlipY || cssDecomp.cssFlipX || cssDecomp.cssFlipY) {
+              warnings.push({
+                type: 'unsupported-button-flip',
+                selector: name,
+                message: `Button "${name}" uses single-axis sprite flip, which Craftland UIButtonEntity MCP schema does not expose (use UIImageEntity for flipped sprites or 180deg rotation for both-axis flip).`,
+              });
+            }
             const btnSp = spriteInfo || {
               sliceId: 'ws_t_34_m_ws_icon_square',
               fileId: 'b063b0439839b3d97a8fd2aa6a57ef8b',
@@ -1184,6 +1382,12 @@ async function main() {
           }
 
           if (spriteInfo) {
+            const domFlipX =
+              el.classList.contains('px-flip-active') &&
+              (el.style.getPropertyValue('--px-flip-x') || cs.getPropertyValue('--px-flip-x') || '').trim() === '-1';
+            const domFlipY =
+              el.classList.contains('px-flip-active') &&
+              (el.style.getPropertyValue('--px-flip-y') || cs.getPropertyValue('--px-flip-y') || '').trim() === '-1';
             const imagePayload = {
               sliceId: spriteInfo.sliceId || null,
               fileId: spriteInfo.fileId || null,
@@ -1208,13 +1412,11 @@ async function main() {
                 x:
                   typeof imgEdit.flipX === 'boolean'
                     ? imgEdit.flipX
-                    : el.classList.contains('px-flip-active') &&
-                      (el.style.getPropertyValue('--px-flip-x') || cs.getPropertyValue('--px-flip-x') || '').trim() === '-1',
+                    : Boolean(domFlipX) !== Boolean(cssDecomp.cssFlipX),
                 y:
                   typeof imgEdit.flipY === 'boolean'
                     ? imgEdit.flipY
-                    : el.classList.contains('px-flip-active') &&
-                      (el.style.getPropertyValue('--px-flip-y') || cs.getPropertyValue('--px-flip-y') || '').trim() === '-1',
+                    : Boolean(domFlipY) !== Boolean(cssDecomp.cssFlipY),
               },
             };
 

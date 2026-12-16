@@ -537,6 +537,7 @@
       display: el.style.display || '',
       transformOrigin: el.style.transformOrigin || '',
       rotate: el.style.rotate || '',
+      transform: el.style.transform || '',
     };
     state.originalWidgetAttrs.set(el, attrs);
   }
@@ -1283,6 +1284,188 @@
     `;
   }
 
+  function normalizeCssAngle180(deg) {
+    if (!Number.isFinite(deg)) return 0;
+    let a = ((deg % 360) + 360) % 360;
+    if (a > 180) a -= 360;
+    a = Math.round(a * 100) / 100;
+    if (Math.abs(a) < 1e-4) return 0;
+    if (Math.abs(a + 180) < 1e-4) return 180;
+    return a;
+  }
+
+  function parseCssTransformMatrixStr(transformStr) {
+    const identity = { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0, sxMag: 1, syMag: 1, isIdentityLinear: true };
+    if (!transformStr || transformStr === 'none') return identity;
+    let a = 1;
+    let b = 0;
+    let c = 0;
+    let d = 1;
+    let tx = 0;
+    let ty = 0;
+    const m2 = String(transformStr).match(/^matrix\(\s*([^)]+)\s*\)$/i);
+    if (m2) {
+      const vals = m2[1].split(',').map(s => parseFloat(s.trim()));
+      if (vals.length >= 6 && vals.slice(0, 6).every(Number.isFinite)) {
+        [a, b, c, d, tx, ty] = vals;
+      } else {
+        return identity;
+      }
+    } else {
+      const m3 = String(transformStr).match(/^matrix3d\(\s*([^)]+)\s*\)$/i);
+      if (!m3) return identity;
+      const vals = m3[1].split(',').map(s => parseFloat(s.trim()));
+      if (vals.length >= 16 && vals.slice(0, 16).every(Number.isFinite)) {
+        a = vals[0];
+        b = vals[1];
+        c = vals[4];
+        d = vals[5];
+        tx = vals[12];
+        ty = vals[13];
+      } else {
+        return identity;
+      }
+    }
+    const sxMag = Math.hypot(a, b) || 1;
+    const syMag = Math.hypot(c, d) || 1;
+    const isIdentityLinear =
+      Math.abs(a - 1) <= 1e-4 && Math.abs(b) <= 1e-4 && Math.abs(c) <= 1e-4 && Math.abs(d - 1) <= 1e-4;
+    return { a, b, c, d, tx, ty, sxMag, syMag, isIdentityLinear };
+  }
+
+  function parseCssRotatePropDeg(el, cs) {
+    const raw = (el && el.style && el.style.rotate) || (cs && cs.rotate) || '';
+    if (!raw || raw === 'none') return 0;
+    const str = String(raw).trim();
+    const m = str.match(/(-?[\d.eE+-]+)\s*(deg|rad|grad|turn)\b/i) || str.match(/^(-?[\d.eE+-]+)$/);
+    if (!m) return 0;
+    const val = parseFloat(m[1]);
+    if (!Number.isFinite(val)) return 0;
+    const unit = (m[2] || 'deg').toLowerCase();
+    if (unit === 'rad') return normalizeCssAngle180((val * 180) / Math.PI);
+    if (unit === 'grad') return normalizeCssAngle180(val * 0.9);
+    if (unit === 'turn') return normalizeCssAngle180(val * 360);
+    return normalizeCssAngle180(val);
+  }
+
+  function isPxImgClassEl(el) {
+    return Boolean(
+      el &&
+        el.classList &&
+        (el.classList.contains('px-img-simple') ||
+          el.classList.contains('px-img-tiled') ||
+          el.classList.contains('px-img-fit') ||
+          el.classList.contains('px-img-filled'))
+    );
+  }
+
+  function usesPxFlipScaleOnSelf(el) {
+    return Boolean(
+      el &&
+        el.classList &&
+        el.classList.contains('px-flip-active') &&
+        (el.tagName === 'IMG' || (!el.classList.contains('px-9slice--hd') && !isPxImgClassEl(el)))
+    );
+  }
+
+  function isNonHdPxFlipCounterChild(el) {
+    const p = el && el.parentElement;
+    return Boolean(
+      p &&
+        p.classList &&
+        p.classList.contains('px-flip-active') &&
+        p.tagName !== 'IMG' &&
+        !p.classList.contains('px-9slice--hd') &&
+        !isPxImgClassEl(p) &&
+        el.classList &&
+        !el.classList.contains('px-tint-overlay') &&
+        !el.classList.contains('px-grad-overlay')
+    );
+  }
+
+  function parseCssScaleProp(el, cs) {
+    if (usesPxFlipScaleOnSelf(el) || isNonHdPxFlipCounterChild(el)) {
+      return { sx: 1, sy: 1, hasScale: false };
+    }
+    const raw = (cs && cs.scale) || (el && el.style && el.style.scale) || '';
+    if (!raw || raw === 'none') return { sx: 1, sy: 1, hasScale: false };
+    const parts = String(raw)
+      .trim()
+      .split(/\s+/)
+      .map(s => {
+        if (s.endsWith('%')) {
+          const p = parseFloat(s);
+          return Number.isFinite(p) ? p / 100 : NaN;
+        }
+        return parseFloat(s);
+      })
+      .filter(Number.isFinite);
+    if (parts.length === 0) return { sx: 1, sy: 1, hasScale: false };
+    const sx = parts[0];
+    const sy = parts.length >= 2 ? parts[1] : sx;
+    return { sx, sy, hasScale: Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4 };
+  }
+
+  function parseElementCssTransformInfo(el) {
+    if (!el) {
+      return {
+        cssRotateDeg: 0,
+        cssFlipX: false,
+        cssFlipY: false,
+        mt: parseCssTransformMatrixStr('none'),
+        hasScaleProp: false,
+        hasRotateProp: false,
+      };
+    }
+    const cs = getComputedStyle(el);
+    const rotatePropDeg = parseCssRotatePropDeg(el, cs);
+    const hasRotateProp = Math.abs(rotatePropDeg) > 1e-4;
+    const { sx, sy, hasScale } = parseCssScaleProp(el, cs);
+    const mt = parseCssTransformMatrixStr((cs && cs.transform) || (el.style && el.style.transform) || '');
+
+    const rad = (rotatePropDeg * Math.PI) / 180;
+    const cr = Math.cos(rad);
+    const sr = Math.sin(rad);
+    const r00 = cr * sx;
+    const r01 = -sr * sy;
+    const r10 = sr * sx;
+    const r11 = cr * sy;
+
+    const a = r00 * mt.a + r01 * mt.b;
+    const c = r00 * mt.c + r01 * mt.d;
+    const b = r10 * mt.a + r11 * mt.b;
+    const d = r10 * mt.c + r11 * mt.d;
+    const det = a * d - b * c;
+    if (Math.abs(det) < 1e-8) {
+      return { cssRotateDeg: 0, cssFlipX: false, cssFlipY: false, mt, hasScaleProp: hasScale, hasRotateProp };
+    }
+    if (det > 0) {
+      return {
+        cssRotateDeg: normalizeCssAngle180((Math.atan2(b, a) * 180) / Math.PI),
+        cssFlipX: false,
+        cssFlipY: false,
+        mt,
+        hasScaleProp: hasScale,
+        hasRotateProp,
+      };
+    }
+    const thetaX = normalizeCssAngle180((Math.atan2(-b, -a) * 180) / Math.PI);
+    const thetaY = normalizeCssAngle180((Math.atan2(b, a) * 180) / Math.PI);
+    if (Math.abs(thetaX) <= Math.abs(thetaY)) {
+      return { cssRotateDeg: thetaX, cssFlipX: true, cssFlipY: false, mt, hasScaleProp: hasScale, hasRotateProp };
+    }
+    return { cssRotateDeg: thetaY, cssFlipX: false, cssFlipY: true, mt, hasScaleProp: hasScale, hasRotateProp };
+  }
+
+  function buildAxisAlignedMatrixStr(sx, sy, tx, ty) {
+    const isUnit =
+      Math.abs(sx - 1) <= 1e-4 &&
+      Math.abs(sy - 1) <= 1e-4 &&
+      Math.abs(tx) <= 1e-4 &&
+      Math.abs(ty) <= 1e-4;
+    return isUnit ? 'none' : `matrix(${sx}, 0, 0, ${sy}, ${tx}, ${ty})`;
+  }
+
   function measureElementTransformBox(el, anchorMin, anchorMax, pivot, existingRotate = 0) {
     const parent = getTransformParent(el);
     if (!parent || !el) return null;
@@ -1290,14 +1473,22 @@
     const pRect = parent.getBoundingClientRect();
     if (pRect.width <= 0 || pRect.height <= 0) return null;
 
+    const cssInfo = parseElementCssTransformInfo(el);
     const prevRotate = el.style.rotate;
     const prevScale = el.style.scale;
-    const rotDeg = existingRotate || parseFloat(prevRotate || '0') || 0;
-    if (prevRotate) el.style.rotate = '0deg';
+    const prevTransform = el.style.transform;
+    const rotDeg = existingRotate || cssInfo.cssRotateDeg || 0;
+    const hasRotateProp = Boolean((prevRotate && prevRotate !== 'none' && prevRotate !== '0deg') || cssInfo.hasRotateProp);
+    const hasMatrixLinear = Boolean(cssInfo.mt && !cssInfo.mt.isIdentityLinear);
+    if (hasRotateProp) el.style.rotate = '0deg';
     el.style.scale = 'none';
+    if (hasMatrixLinear) {
+      el.style.transform = `matrix(${cssInfo.mt.sxMag}, 0, 0, ${cssInfo.mt.syMag}, ${cssInfo.mt.tx}, ${cssInfo.mt.ty})`;
+    }
     const eRect = el.getBoundingClientRect();
+    if (hasMatrixLinear) el.style.transform = prevTransform;
     el.style.scale = prevScale;
-    if (prevRotate) el.style.rotate = prevRotate;
+    if (hasRotateProp) el.style.rotate = prevRotate;
 
     const parentW = pRect.width / zoom;
     const parentH = pRect.height / zoom;
@@ -1542,9 +1733,14 @@
     el.style.height = `${height}px`;
 
     // Measure un-offset flow origin with rotation temporarily zeroed so bounding rects stay axis-aligned
+    const cssInfo = parseElementCssTransformInfo(el);
+    const hasMatrixLinear = Boolean(cssInfo.mt && !cssInfo.mt.isIdentityLinear);
     const prevScale = el.style.scale;
     el.style.rotate = '0deg';
     el.style.scale = 'none';
+    if (hasMatrixLinear) {
+      el.style.transform = `matrix(${cssInfo.mt.sxMag}, 0, 0, ${cssInfo.mt.syMag}, ${cssInfo.mt.tx}, ${cssInfo.mt.ty})`;
+    }
     el.style.right = 'auto';
     el.style.bottom = 'auto';
     el.style.left = '0px';
@@ -1552,6 +1748,14 @@
 
     const curRect = el.getBoundingClientRect();
     const curParentRect = parent.getBoundingClientRect();
+    if (hasMatrixLinear) {
+      const mt = cssInfo.mt;
+      const mtDet = mt.a * mt.d - mt.b * mt.c;
+      const keepReflect = mtDet < 0 && !state.widgetImageStates.has(el);
+      const outSx = keepReflect && cssInfo.cssFlipX ? -mt.sxMag : mt.sxMag;
+      const outSy = keepReflect && cssInfo.cssFlipY ? -mt.syMag : mt.syMag;
+      el.style.transform = buildAxisAlignedMatrixStr(outSx, outSy, mt.tx, mt.ty);
+    }
     el.style.scale = prevScale;
     const naturalLeft = (curRect.left - curParentRect.left) / zoom;
     const naturalTop = (curRect.top - curParentRect.top) / zoom;
@@ -1559,7 +1763,7 @@
     el.style.left = `${Math.round(targetCssLeft - naturalLeft)}px`;
     el.style.top = `${Math.round(targetCssTop - naturalTop)}px`;
     el.style.transformOrigin = `${roundTfNum(pivX * 100, 2)}% ${roundTfNum((1 - pivY) * 100, 2)}%`;
-    el.style.rotate = tf.rotate ? `${roundTfNum(tf.rotate, 2)}deg` : '';
+    el.style.rotate = tf.rotate ? `${roundTfNum(tf.rotate, 2)}deg` : (cssInfo.hasRotateProp ? '0deg' : '');
 
     if (!options._skipCascade) {
       reapplyAnchoredDescendantTransforms(el);
@@ -1780,7 +1984,7 @@
 
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return null;
-    const rotDeg = parseFloat(el.style && el.style.rotate ? el.style.rotate : '0') || 0;
+    const rotDeg = parseElementCssTransformInfo(el).cssRotateDeg || 0;
     if (Math.abs(rotDeg) > 0.01 && el.offsetWidth > 0 && el.offsetHeight > 0) {
       const cx = (r.left + r.width / 2 - cRect.left) / zoom;
       const cy = (r.top + r.height / 2 - cRect.top) / zoom;
@@ -2770,8 +2974,14 @@
 
   function snapshotImageOriginals(targetEl) {
     if (!targetEl || state.originalImageStyles.has(targetEl)) return;
+    const cssInfo = parseElementCssTransformInfo(targetEl);
     state.originalImageStyles.set(targetEl, {
       opacity: targetEl.style.opacity || '',
+      transform: targetEl.style.transform || '',
+      scale: targetEl.style.scale || '',
+      hadCssFlipX: Boolean(cssInfo.cssFlipX),
+      hadCssFlipY: Boolean(cssInfo.cssFlipY),
+      cssFlipRotDeg: cssInfo.cssFlipX || cssInfo.cssFlipY ? cssInfo.cssRotateDeg : 0,
       hadPx9: targetEl.classList.contains('px-9slice'),
       hadPx9NoCenter: targetEl.classList.contains('px-9slice-no-center'),
       hadSimple: targetEl.classList.contains('px-img-simple'),
@@ -2808,12 +3018,15 @@
     const hasFlip = targetEl.classList.contains('px-flip-active');
     const rawFlipX = (targetEl.style.getPropertyValue('--px-flip-x') || cs.getPropertyValue('--px-flip-x') || '').trim();
     const rawFlipY = (targetEl.style.getPropertyValue('--px-flip-y') || cs.getPropertyValue('--px-flip-y') || '').trim();
+    const domFlipX = hasFlip && rawFlipX === '-1';
+    const domFlipY = hasFlip && rawFlipY === '-1';
+    const cssInfo = parseElementCssTransformInfo(targetEl);
     return {
       color: rawTint ? normalizeHexColor(rawTint, '#FFFFFF') : '#FFFFFF',
       tintMode: ['auto', 'mask', 'multiply'].includes(rawTintMode) ? rawTintMode : 'auto',
       alpha: Math.round(clamp01(Number.isFinite(op) ? op : 1) * 100),
-      flipX: hasFlip && rawFlipX === '-1',
-      flipY: hasFlip && rawFlipY === '-1',
+      flipX: Boolean(domFlipX) !== Boolean(cssInfo.cssFlipX),
+      flipY: Boolean(domFlipY) !== Boolean(cssInfo.cssFlipY),
       fillType: inferInitialFillType(targetEl), // 0 Simple, 1 9-Grid Pattern, 2 Tiled, 3 Filled, 5 Fit
       centerInvisible: targetEl.classList.contains('px-9slice-no-center'),
       fillDir: 0, // 0 Horizontal, 1 Vertical, 2 Radial90, 3 Radial180, 4 Radial360
@@ -2900,6 +3113,20 @@
     }
 
     // Flip (H / V)
+    if (orig.hadCssFlipX || orig.hadCssFlipY) {
+      const curInfo = parseElementCssTransformInfo(targetEl);
+      if (curInfo.hasScaleProp) {
+        targetEl.style.scale = 'none';
+      }
+      if (curInfo.mt && !curInfo.mt.isIdentityLinear) {
+        const base = buildAxisAlignedMatrixStr(curInfo.mt.sxMag, curInfo.mt.syMag, curInfo.mt.tx, curInfo.mt.ty);
+        if (!state.widgetTransforms.has(targetEl) && Math.abs(orig.cssFlipRotDeg || 0) > 0.01) {
+          targetEl.style.transform = base === 'none' ? `rotate(${orig.cssFlipRotDeg}deg)` : `${base} rotate(${orig.cssFlipRotDeg}deg)`;
+        } else {
+          targetEl.style.transform = base;
+        }
+      }
+    }
     const flipped = Boolean(img.flipX || img.flipY);
     targetEl.classList.toggle('px-flip-active', flipped);
     if (flipped) {
@@ -3039,6 +3266,12 @@
       } else {
         targetEl.style.removeProperty('--px-flip-x');
         targetEl.style.removeProperty('--px-flip-y');
+      }
+      if (orig.hadCssFlipX || orig.hadCssFlipY) {
+        if (!state.widgetTransforms.has(targetEl)) {
+          targetEl.style.transform = orig.transform || '';
+        }
+        targetEl.style.scale = orig.scale || '';
       }
       targetEl.style.removeProperty('--px-fill-clip');
       targetEl.style.removeProperty('--px-fill-mask');
@@ -3906,10 +4139,21 @@
     }
     const zoom = getCanvasZoomFactor();
     const cRect = canvas.getBoundingClientRect();
+    const cssInfo = parseElementCssTransformInfo(el);
     const prevRotate = el.style.rotate;
-    if (prevRotate) el.style.rotate = '0deg';
+    const prevScale = el.style.scale;
+    const prevTransform = el.style.transform;
+    const hasRotateProp = Boolean((prevRotate && prevRotate !== 'none' && prevRotate !== '0deg') || cssInfo.hasRotateProp);
+    const hasMatrixLinear = Boolean(cssInfo.mt && !cssInfo.mt.isIdentityLinear);
+    if (hasRotateProp) el.style.rotate = '0deg';
+    el.style.scale = 'none';
+    if (hasMatrixLinear) {
+      el.style.transform = `matrix(${cssInfo.mt.sxMag}, 0, 0, ${cssInfo.mt.syMag}, ${cssInfo.mt.tx}, ${cssInfo.mt.ty})`;
+    }
     const eRect = el.getBoundingClientRect();
-    if (prevRotate) el.style.rotate = prevRotate;
+    if (hasMatrixLinear) el.style.transform = prevTransform;
+    el.style.scale = prevScale;
+    if (hasRotateProp) el.style.rotate = prevRotate;
 
     const visible = cRect.width > 0 && cRect.height > 0 && eRect.width > 0.5 && eRect.height > 0.5;
     return {

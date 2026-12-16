@@ -894,6 +894,302 @@ console.log(JSON.stringify({ errors, res, afterReload }));
             self.assertEqual(ar["box"], r["beforeReloadBox"])
             self.assertEqual(ar["box"], {"left": 12, "top": 8, "width": 670, "height": 470})
 
+    def test_css_transform_rotation_and_flip_extraction_and_workbench(self) -> None:
+        templates_dir = _SCRIPTS_DIR.parent / "templates"
+        extractor_script = _SCRIPTS_DIR / "extract_craftland_plan.mjs"
+        pw_dir = _REPO_ROOT / "node_modules" / "playwright"
+        if not pw_dir.is_dir():
+            self.skipTest("node_modules/playwright not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog_dir = root / "previews" / "_catalog"
+            catalog_dir.mkdir(parents=True)
+            img_path = catalog_dir / "sprite.png"
+            Image.new("RGBA", (32, 32), (255, 255, 255, 255)).save(img_path)
+            (catalog_dir / "catalog-data.js").write_text(
+                "window.SPRITE_CATALOG = "
+                + json.dumps(
+                    {
+                        "slices": {
+                            "test_sprite": {
+                                "id": "test_sprite",
+                                "file": "sprite.png",
+                                "width": 32,
+                                "height": 32,
+                                "slice_9": [4, 4, 4, 4],
+                            }
+                        }
+                    }
+                )
+                + ";\n",
+                encoding="utf-8",
+            )
+            (catalog_dir / "previews-data.js").write_text("window.PIXEL_PREVIEWS = [];\n", encoding="utf-8")
+
+            slug_dir = root / "previews" / "transform-demo"
+            slug_dir.mkdir(parents=True)
+            shutil.copy2(templates_dir / "pixel-ui-kit.css", slug_dir / "pixel-ui-kit.css")
+            shutil.copy2(templates_dir / "pixel-ui-kit.js", slug_dir / "pixel-ui-kit.js")
+            (slug_dir / "ui-edits.js").write_text(
+                'window.PIXELUI_EDITS = window.PIXELUI_EDITS || {};\nwindow.PIXELUI_EDITS["transform-demo"] = {};\n',
+                encoding="utf-8",
+            )
+            page_path = slug_dir / "index.html"
+            page_path.write_text(
+                """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="./pixel-ui-kit.css">
+  <style>
+    #game-canvas { position: relative; width: 1500px; height: 750px; }
+    .root-view { position: absolute; left: 0; top: 0; width: 1500px; height: 750px; }
+    .card-box { position: absolute; left: 489px; top: 222px; width: 244px; height: 314px; }
+    .root-view .px-img-simple { position: absolute; }
+    .corner-br {
+      right: -2px; bottom: -2px; width: 56px; height: 60px;
+      transform: rotate(180deg);
+    }
+    .rot-cw22 {
+      left: 100px; top: 100px; width: 80px; height: 40px;
+      transform: rotate(22deg);
+    }
+    .trans-rot45 {
+      left: 50%; top: 50%; width: 120px; height: 60px;
+      transform: translate(-50%, -48%) rotate(45deg);
+    }
+    .imported-ccw30 {
+      left: 260px; top: 100px; width: 90px; height: 50px;
+      rotate: -30deg;
+    }
+    .flip-x-css {
+      left: 100px; top: 220px; width: 64px; height: 64px;
+      transform: scaleX(-1);
+    }
+    .flip-y-css {
+      left: 180px; top: 220px; width: 64px; height: 64px;
+      transform: scaleY(-1);
+    }
+    .flip-xy-css {
+      left: 260px; top: 220px; width: 64px; height: 64px;
+      transform: scale(-1, -1);
+    }
+    .flip-scale-prop {
+      left: 340px; top: 220px; width: 64px; height: 64px;
+      scale: -1 1;
+    }
+    .flip-parent-nonhd {
+      position: absolute; left: 100px; top: 320px; width: 120px; height: 60px;
+    }
+    .flip-child-img {
+      position: absolute; left: 10px; top: 10px; width: 32px; height: 32px;
+    }
+  </style>
+</head>
+<body data-catalog-base="../_catalog/" data-default-mode="edit" data-ui-profile="craftland" data-default-res="1500x750">
+  <header class="workbench-bar">
+    <div class="workbench-controls">
+      <button class="wb-btn is-active" data-wb-mode="edit">Edit UI</button>
+    </div>
+  </header>
+  <main class="workbench-stage">
+    <div id="game-canvas" style="position:relative;width:1500px;height:750px;">
+      <div class="root-view" data-ui-view="main" data-craftland-name="MainView">
+        <div class="card-box" data-craftland-name="CardBox">
+          <div id="corner-br" class="px-img-simple corner-br" data-slice-id="test_sprite" data-craftland-name="CornerBR"></div>
+        </div>
+        <div id="rot-cw22" class="px-img-simple rot-cw22" data-slice-id="test_sprite" data-craftland-name="RotCW22"></div>
+        <div id="trans-rot45" class="px-img-simple trans-rot45" data-slice-id="test_sprite" data-craftland-name="TransRot45"></div>
+        <div id="imported-ccw30" class="px-img-simple imported-ccw30" data-slice-id="test_sprite" data-craftland-name="ImportedCCW30"></div>
+        <div id="flip-x-css" class="px-img-simple flip-x-css" data-slice-id="test_sprite" data-craftland-name="FlipXCss"></div>
+        <div id="flip-y-css" class="px-img-simple flip-y-css" data-slice-id="test_sprite" data-craftland-name="FlipYCss"></div>
+        <div id="flip-xy-css" class="px-img-simple flip-xy-css" data-slice-id="test_sprite" data-craftland-name="FlipXYCss"></div>
+        <div id="flip-scale-prop" class="px-img-simple flip-scale-prop" data-slice-id="test_sprite" data-craftland-name="FlipScaleProp"></div>
+        <div id="flip-parent-nonhd" class="px-9slice px-flip-active flip-parent-nonhd" data-slice-id="test_sprite" style="--px-flip-x: -1; --px-flip-y: 1;" data-craftland-name="FlipParentNonHd">
+          <img id="flip-child-img" class="px-icon flip-child-img" data-slice-id="test_sprite" data-craftland-name="FlipChildImg" alt="">
+        </div>
+      </div>
+    </div>
+  </main>
+  <script src="../_catalog/catalog-data.js"></script>
+  <script src="../_catalog/previews-data.js"></script>
+  <script src="./ui-edits.js"></script>
+  <script src="./pixel-ui-kit.js"></script>
+</body>
+</html>
+""",
+                encoding="utf-8",
+            )
+
+            plan_path = root / "plan.json"
+            env = os.environ.copy()
+            env["NODE_PATH"] = str(_REPO_ROOT / "node_modules")
+            ext_proc = subprocess.run(
+                [
+                    "node",
+                    str(extractor_script),
+                    "--page",
+                    str(page_path),
+                    "--view",
+                    "main",
+                    "--width",
+                    "1500",
+                    "--height",
+                    "750",
+                    "--out",
+                    str(plan_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(
+                ext_proc.returncode,
+                0,
+                msg=f"extract_craftland_plan.mjs failed:\nSTDOUT:{ext_proc.stdout}\nSTDERR:{ext_proc.stderr}",
+            )
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            by_name = {ent["name"]: ent for ent in plan["entities"]}
+
+            corner = by_name["CornerBR"]
+            self.assertEqual(corner["transform"]["rotate"], 180)
+            self.assertEqual(corner["image"]["reverse"], {"x": False, "y": False})
+            self.assertEqual(corner["transform"]["sizeDelta"], {"x": 56, "y": 60})
+            self.assertEqual(corner["transform"]["anchoredPosition"], {"x": -26, "y": 28})
+
+            rot22 = by_name["RotCW22"]
+            self.assertEqual(rot22["transform"]["rotate"], -22)
+            self.assertEqual(rot22["transform"]["sizeDelta"], {"x": 80, "y": 40})
+
+            t45 = by_name["TransRot45"]
+            self.assertEqual(t45["transform"]["rotate"], -45)
+            self.assertEqual(t45["transform"]["sizeDelta"], {"x": 120, "y": 60})
+            self.assertAlmostEqual(t45["transform"]["anchoredPosition"]["x"], 0, delta=0.5)
+            self.assertAlmostEqual(t45["transform"]["anchoredPosition"]["y"], -1.2, delta=0.5)
+
+            imp30 = by_name["ImportedCCW30"]
+            self.assertEqual(imp30["transform"]["rotate"], 30)
+            self.assertEqual(imp30["transform"]["sizeDelta"], {"x": 90, "y": 50})
+
+            fx = by_name["FlipXCss"]
+            self.assertEqual(fx["transform"]["rotate"], 0)
+            self.assertEqual(fx["image"]["reverse"], {"x": True, "y": False})
+
+            fy = by_name["FlipYCss"]
+            self.assertEqual(fy["transform"]["rotate"], 0)
+            self.assertEqual(fy["image"]["reverse"], {"x": False, "y": True})
+
+            fxy = by_name["FlipXYCss"]
+            self.assertEqual(fxy["transform"]["rotate"], 180)
+            self.assertEqual(fxy["image"]["reverse"], {"x": False, "y": False})
+
+            fsp = by_name["FlipScaleProp"]
+            self.assertEqual(fsp["transform"]["rotate"], 0)
+            self.assertEqual(fsp["image"]["reverse"], {"x": True, "y": False})
+
+            fp = by_name["FlipParentNonHd"]
+            self.assertEqual(fp["image"]["reverse"], {"x": True, "y": False})
+            fc = by_name["FlipChildImg"]
+            self.assertEqual(fc["image"]["reverse"], {"x": False, "y": False})
+
+            # Verify Workbench Edit UI inspector & transform edit behavior on CornerBR & FlipXCss
+            runner = root / "run_wb_transform_check.mjs"
+            runner_src = r"""
+import fs from 'fs';
+import path from 'path';
+import { createRequire } from 'module';
+import { pathToFileURL } from 'url';
+const require = createRequire(import.meta.url);
+const { chromium } = require(__PW_PATH__);
+
+function resolveExe() {
+  const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '', 'AppData', 'Local');
+  const pwRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(localAppData, 'ms-playwright');
+  if (fs.existsSync(pwRoot)) {
+    for (const d of fs.readdirSync(pwRoot).filter(x => x.startsWith('chromium-') || x.startsWith('chromium_headless_shell-')).sort().reverse()) {
+      for (const rel of [path.join('chrome-win64', 'chrome.exe'), path.join('chrome-win', 'chrome.exe'), path.join('chrome-headless-shell-win64', 'chrome-headless-shell.exe'), path.join('chrome-linux', 'chrome')]) {
+        const full = path.join(pwRoot, d, rel);
+        if (fs.existsSync(full)) return full;
+      }
+    }
+  }
+  return undefined;
+}
+
+const pagePath = process.argv[2];
+const exe = resolveExe();
+const browser = await chromium.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) });
+const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+const errors = [];
+page.on('pageerror', e => errors.push(String(e)));
+await page.goto(pathToFileURL(pagePath).href, { waitUntil: 'load' });
+await page.waitForTimeout(150);
+
+const res = await page.evaluate(() => {
+  const corner = document.getElementById('corner-br');
+  window.PixelUI.selectElement(corner);
+  const tfBefore = window.PixelUI.getWidgetTransform(corner);
+  const rotInputBefore = Number(document.querySelector('[data-tf-input="rotate"]')?.value);
+
+  // Move CornerBR by 10px without changing rotation: must stay 180deg visually (not double-rotate to 0deg)
+  const posXInput = document.querySelector('[data-tf-input="posX"]');
+  posXInput.value = String((Number(posXInput.value) || 0) - 10);
+  posXInput.dispatchEvent(new Event('change', { bubbles: true }));
+  const csAfter = getComputedStyle(corner);
+
+  // Check FlipXCss initial flip state and toggle off
+  const flipCss = document.getElementById('flip-x-css');
+  window.PixelUI.selectElement(flipCss);
+  const flipBtnBefore = document.querySelector('[data-img-flip="x"]')?.classList.contains('is-active');
+  document.querySelector('[data-img-flip="x"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const flipCsAfter = getComputedStyle(flipCss);
+
+  return {
+    tfRotate: tfBefore.rotate,
+    tfWidth: tfBefore.width,
+    tfHeight: tfBefore.height,
+    rotInputBefore,
+    cornerInlineTransform: corner.style.transform,
+    cornerInlineRotate: corner.style.rotate,
+    cornerComputedTransform: csAfter.transform,
+    cornerComputedRotate: csAfter.rotate,
+    flipBtnBefore,
+    flipComputedTransformAfterOff: flipCsAfter.transform,
+  };
+});
+
+await browser.close();
+console.log(JSON.stringify({ errors, res }));
+"""
+            runner.write_text(runner_src.replace("__PW_PATH__", json.dumps(str(pw_dir))), encoding="utf-8")
+            wb_proc = subprocess.run(
+                ["node", str(runner), str(page_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(wb_proc.returncode, 0, msg=f"Playwright runner failed:\nSTDOUT:{wb_proc.stdout}\nSTDERR:{wb_proc.stderr}")
+            wb_data = json.loads(wb_proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(wb_data["errors"], [])
+            wr = wb_data["res"]
+            self.assertEqual(wr["tfRotate"], 180)
+            self.assertEqual(wr["tfWidth"], 56)
+            self.assertEqual(wr["tfHeight"], 60)
+            self.assertEqual(wr["rotInputBefore"], 180)
+            self.assertEqual(wr["cornerInlineTransform"], "none")
+            self.assertEqual(wr["cornerInlineRotate"], "180deg")
+            self.assertEqual(wr["cornerComputedTransform"], "none")
+            self.assertEqual(wr["cornerComputedRotate"], "180deg")
+            self.assertTrue(wr["flipBtnBefore"])
+            self.assertEqual(wr["flipComputedTransformAfterOff"], "none")
+
 
 if __name__ == "__main__":
     unittest.main()
