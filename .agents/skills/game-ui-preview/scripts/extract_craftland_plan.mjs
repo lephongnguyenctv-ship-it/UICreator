@@ -1162,8 +1162,16 @@ async function main() {
               fillDir: typeof imgEdit.fillDir === 'number' ? imgEdit.fillDir : 0,
               fillAmount: typeof imgEdit.fillAmount === 'number' ? imgEdit.fillAmount : 1,
               reverse: {
-                x: Boolean(imgEdit.flipX),
-                y: Boolean(imgEdit.flipY),
+                x:
+                  typeof imgEdit.flipX === 'boolean'
+                    ? imgEdit.flipX
+                    : el.classList.contains('px-flip-active') &&
+                      (el.style.getPropertyValue('--px-flip-x') || cs.getPropertyValue('--px-flip-x') || '').trim() === '-1',
+                y:
+                  typeof imgEdit.flipY === 'boolean'
+                    ? imgEdit.flipY
+                    : el.classList.contains('px-flip-active') &&
+                      (el.style.getPropertyValue('--px-flip-y') || cs.getPropertyValue('--px-flip-y') || '').trim() === '-1',
               },
             };
 

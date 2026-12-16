@@ -2317,7 +2317,7 @@ body:not(.mode-wireframe) .px-9slice.px-9slice--hd:not(:where(.px-img-simple, .p
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -50%) scale(var(--px-flip-x, 1), var(--px-flip-y, 1));
+  transform: translate(-50%, -50%);
   width: max(100%, calc((var(--slice-l, 12) + var(--slice-r, 12)) * 1px * var(--pixel-scale, 1)));
   height: max(100%, calc((var(--slice-t, 12) + var(--slice-b, 12)) * 1px * var(--pixel-scale, 1)));
   pointer-events: none;
@@ -3559,7 +3559,6 @@ body:not(.mode-wireframe) .px-img-filled:not(img)::before {
   z-index: -1;
   image-rendering: auto;
   background-image: var(--skin-url);
-  transform: scale(var(--px-flip-x, 1), var(--px-flip-y, 1));
   filter: var(--px-tint-filter, none);
 }
 
@@ -3616,16 +3615,24 @@ img.px-img-filled {
   mask-image: var(--px-fill-mask, none);
 }
 
-/* Sprite Flip (H / V) without clobbering Transform CSS 'rotate' or flipping child text */
-.px-9slice--hd.px-flip-active:not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled))::before {
+/* Sprite Flip (H / V) without clobbering Transform CSS 'rotate', flipping child text, or leaking to descendants */
+body:not(.mode-wireframe) .px-9slice.px-9slice--hd.px-flip-active:not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled))::before {
   transform: translate(-50%, -50%) scale(var(--px-flip-x, 1), var(--px-flip-y, 1));
 }
 
-.px-flip-active:not(.px-9slice--hd):not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled)) {
+body:not(.mode-wireframe) .px-flip-active:is(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled):not(img)::before {
+  transform: scale(var(--px-flip-x, 1), var(--px-flip-y, 1));
+}
+
+body:not(.mode-wireframe) img.px-flip-active {
   scale: var(--px-flip-x, 1) var(--px-flip-y, 1);
 }
 
-.px-flip-active:not(.px-9slice--hd):not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled)):not(img) > :not(.px-tint-overlay):not(.px-grad-overlay) {
+.px-flip-active:not(.px-9slice--hd):not(img):not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled)) {
+  scale: var(--px-flip-x, 1) var(--px-flip-y, 1);
+}
+
+.px-flip-active:not(.px-9slice--hd):not(img):not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled)) > :not(.px-tint-overlay):not(.px-grad-overlay) {
   scale: var(--px-flip-x, 1) var(--px-flip-y, 1);
 }
 

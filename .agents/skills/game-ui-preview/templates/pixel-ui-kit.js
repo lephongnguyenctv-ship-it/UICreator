@@ -1109,9 +1109,12 @@
     if (pRect.width <= 0 || pRect.height <= 0) return null;
 
     const prevRotate = el.style.rotate;
+    const prevScale = el.style.scale;
     const rotDeg = existingRotate || parseFloat(prevRotate || '0') || 0;
     if (prevRotate) el.style.rotate = '0deg';
+    el.style.scale = 'none';
     const eRect = el.getBoundingClientRect();
+    el.style.scale = prevScale;
     if (prevRotate) el.style.rotate = prevRotate;
 
     const parentW = pRect.width / zoom;
@@ -1322,7 +1325,9 @@
     el.style.height = `${height}px`;
 
     // Measure un-offset flow origin with rotation temporarily zeroed so bounding rects stay axis-aligned
+    const prevScale = el.style.scale;
     el.style.rotate = '0deg';
+    el.style.scale = 'none';
     el.style.right = 'auto';
     el.style.bottom = 'auto';
     el.style.left = '0px';
@@ -1330,6 +1335,7 @@
 
     const curRect = el.getBoundingClientRect();
     const curParentRect = parent.getBoundingClientRect();
+    el.style.scale = prevScale;
     const naturalLeft = (curRect.left - curParentRect.left) / zoom;
     const naturalTop = (curRect.top - curParentRect.top) / zoom;
 
@@ -2496,6 +2502,8 @@
       hadFit: targetEl.classList.contains('px-img-fit'),
       hadFilled: targetEl.classList.contains('px-img-filled'),
       hadFlip: targetEl.classList.contains('px-flip-active'),
+      flipXVal: targetEl.style.getPropertyValue('--px-flip-x') || '',
+      flipYVal: targetEl.style.getPropertyValue('--px-flip-y') || '',
       hadPassthrough: targetEl.classList.contains('px-btn-passthrough'),
       hadGrad: targetEl.classList.contains('px-has-grad'),
       hadImgGrad: targetEl.classList.contains('px-img-grad'),
@@ -2520,12 +2528,15 @@
     const rawTint = (targetEl.getAttribute('data-tint') || '').trim();
     const rawTintMode = (targetEl.getAttribute('data-tint-mode') || 'auto').trim().toLowerCase();
     const op = parseFloat(cs.opacity || '1');
+    const hasFlip = targetEl.classList.contains('px-flip-active');
+    const rawFlipX = (targetEl.style.getPropertyValue('--px-flip-x') || cs.getPropertyValue('--px-flip-x') || '').trim();
+    const rawFlipY = (targetEl.style.getPropertyValue('--px-flip-y') || cs.getPropertyValue('--px-flip-y') || '').trim();
     return {
       color: rawTint ? normalizeHexColor(rawTint, '#FFFFFF') : '#FFFFFF',
       tintMode: ['auto', 'mask', 'multiply'].includes(rawTintMode) ? rawTintMode : 'auto',
       alpha: Math.round(clamp01(Number.isFinite(op) ? op : 1) * 100),
-      flipX: false,
-      flipY: false,
+      flipX: hasFlip && rawFlipX === '-1',
+      flipY: hasFlip && rawFlipY === '-1',
       fillType: inferInitialFillType(targetEl), // 0 Simple, 1 9-Grid Pattern, 2 Tiled, 3 Filled, 5 Fit
       centerInvisible: targetEl.classList.contains('px-9slice-no-center'),
       fillDir: 0, // 0 Horizontal, 1 Vertical, 2 Radial90, 3 Radial180, 4 Radial360
@@ -2757,8 +2768,15 @@
         'px-img-grad'
       );
     }
-    targetEl.style.removeProperty('--px-flip-x');
-    targetEl.style.removeProperty('--px-flip-y');
+    if (orig && orig.hadFlip) {
+      if (orig.flipXVal) targetEl.style.setProperty('--px-flip-x', orig.flipXVal);
+      else targetEl.style.removeProperty('--px-flip-x');
+      if (orig.flipYVal) targetEl.style.setProperty('--px-flip-y', orig.flipYVal);
+      else targetEl.style.removeProperty('--px-flip-y');
+    } else {
+      targetEl.style.removeProperty('--px-flip-x');
+      targetEl.style.removeProperty('--px-flip-y');
+    }
     targetEl.style.removeProperty('--px-fill-clip');
     targetEl.style.removeProperty('--px-fill-mask');
     targetEl.style.removeProperty('--px-grad-bg');
