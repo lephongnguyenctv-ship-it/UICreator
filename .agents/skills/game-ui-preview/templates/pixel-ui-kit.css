@@ -1217,6 +1217,18 @@ body.hide-studio-panels .workbench-canvas-slot {
   color: #7dd3fc;
 }
 
+.wb-tf-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  pointer-events: auto;
+}
+
+.wb-tf-icon-btn:disabled:hover {
+  background: #1b1f2b;
+  border-color: #3c455c;
+  color: #cbd5e1;
+}
+
 .wb-tf-vec-rows {
   display: flex;
   flex-direction: column;

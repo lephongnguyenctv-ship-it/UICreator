@@ -7,6 +7,7 @@ import copy
 import http.server
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -620,9 +621,22 @@ class CraftlandUiRewireTests(unittest.TestCase):
         if not backpack_html.is_file():
             self.skipTest("previews/backpack/index.html not present")
         with tempfile.TemporaryDirectory() as td:
+            # Copy pristine Backpack HTML without mutable user ui-edits.js/json so test stays deterministic
+            iso_dir = Path(td) / "backpack"
+            iso_dir.mkdir(parents=True)
+            shutil.copy2(backpack_html, iso_dir / "index.html")
+            for asset_name in ("pixel-ui-kit.css", "pixel-ui-kit.js", "gff-latin.css"):
+                src_asset = backpack_html.parent / asset_name
+                if src_asset.is_file():
+                    shutil.copy2(src_asset, iso_dir / asset_name)
+            src_cat_js = backpack_html.parent.parent / "_catalog" / "catalog-data.js"
+            if src_cat_js.is_file():
+                iso_cat = Path(td) / "_catalog"
+                iso_cat.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_cat_js, iso_cat / "catalog-data.js")
             out_plan = Path(td) / "plan.json"
             plan = exp.extract_plan_with_playwright(
-                page_path=backpack_html,
+                page_path=iso_dir / "index.html",
                 view_id="main",
                 width=1500,
                 height=750,
@@ -993,6 +1007,142 @@ class CraftlandUiRewireTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
                 mock.stop()
+
+    def test_rewire_compat_reg_override_custom_props_and_file_url_textures(self) -> None:
+        # 1. Multi-type ECA compatibility (HudPanel allows UIPanelEntityV3 -> UIScrollViewEntity)
+        self.assertTrue(rewire.is_entity_type_compatible("UIPanelEntityV3", "UIScrollViewEntity", "HudPanel"))
+        self.assertFalse(rewire.is_entity_type_compatible("UIPanelEntityV3", "UITextEntity", "HudPanel"))
+        self.assertTrue(rewire.is_entity_type_compatible("UIImageEntity", "UIButtonEntity", "HudWidget"))
+
+        # 2. byRegistrationKey targetPlanId & unmatched customProps
+        inventory = {
+            "assetId": "ui_old",
+            "assetPath": "Assets/HUDs/Test.ui",
+            "rootEntityId": "root_old",
+            "entitiesById": {
+                "root_old": {"id": "root_old", "name": "Root", "entityType": "UIRootEntity"},
+                "btn_old": {"id": "btn_old", "name": "OldBuy", "entityType": "UIButtonEntity"},
+                "scalar_old": {"id": "scalar_old", "name": "ScalarWidget", "entityType": "UIImageEntity"},
+            },
+            "registrations": [
+                {
+                    "key": "TestHud",
+                    "assetId": "ui_old",
+                    "children": [
+                        {
+                            "key": "BtnBuy",
+                            "childId": "btn_old",
+                            "childExists": True,
+                            "childName": "OldBuy",
+                            "childEntityType": "UIButtonEntity",
+                            "generatedStaticEnum": "TestHudWidget",
+                        }
+                    ],
+                }
+            ],
+            "scriptAttachments": [],
+            "componentAttachments": [],
+            "clickHandlers": [],
+            "entityRefs": [],
+            "customProps": [
+                {
+                    "ownerEntityId": "scalar_old",
+                    "ownerName": "ScalarWidget",
+                    "componentKey": "comp_1",
+                    "componentLabel": "MyComp",
+                    "propKey": "prop_1",
+                    "propLabel": "Speed",
+                }
+            ],
+            "componentLabels": {"comp_1": "MyComp"},
+            "affectedScripts": [],
+        }
+        plan = {
+            "entities": [
+                {"id": "p_root", "name": "Root", "entityType": "UIRootEntity", "sourceEntityId": "root_old"},
+                {"id": "p_buy", "name": "NewBuy", "entityType": "UIButtonEntity"},
+            ]
+        }
+        res = rewire.match_bindings_to_plan(
+            inventory,
+            plan,
+            mapping_overrides={"byRegistrationKey": {"BtnBuy": {"targetPlanId": "p_buy"}}},
+        )
+        cats = [item["category"] for item in res["unresolvedItems"]]
+        self.assertNotIn("fc-widget-registration", cats)
+        self.assertIn("custom-ecaprops", cats)
+
+        # 3. resolve_plan_textures_on_disk resolves file:/// and percent-encoded CSS URLs
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td)
+            img_dir = proj / "Assets" / "Sprites"
+            img_dir.mkdir(parents=True)
+            img_file = img_dir / "My Icon.png"
+            img_file.write_bytes(b"\x89PNG\r\n\x1a\n")
+            (img_dir / "My Icon.png.meta").write_text(json.dumps({"fileId": "fid-my-icon-123"}), encoding="utf-8")
+
+            tex_plan = {
+                "entities": [
+                    {
+                        "id": "e1",
+                        "name": "IconNode",
+                        "entityType": "UIImageEntity",
+                        "image": {
+                            "assetPath": img_file.resolve().as_uri(),
+                            "sliceId": "",
+                            "fileId": None,
+                        },
+                    }
+                ],
+                "warnings": [],
+            }
+            warns = exp.resolve_plan_textures_on_disk(tex_plan, proj)
+            self.assertEqual(tex_plan["entities"][0]["image"]["fileId"], "fid-my-icon-123")
+            self.assertEqual(tex_plan["entities"][0]["image"]["assetPath"], "Assets/Sprites/My Icon.png")
+            self.assertEqual([w for w in warns if w.get("type") == "unresolved-texture"], [])
+
+    def test_rollback_supports_nested_assets_default_root_and_absolute_backup_path(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "Proj"
+            proj.mkdir(parents=True)
+            (proj / "main.gproj").write_text("{}", encoding="utf-8")
+            nested_ui_dir = proj / "Assets" / "HUDs" / "Shop"
+            backup_dir = nested_ui_dir / "_Backup"
+            ext_backup = Path(td) / "ExternalBackup"
+            nested_ui_dir.mkdir(parents=True)
+            backup_dir.mkdir(parents=True)
+            ext_backup.mkdir(parents=True)
+
+            orig_ui = nested_ui_dir / "Shop.ui"
+            orig_ui.write_text('{"replaced":true}\n', encoding="utf-8")
+            bkp_ui = ext_backup / "Shop_backup.ui"
+            bkp_ui.write_text('{"original":true}\n', encoding="utf-8")
+
+            manifest_path = backup_dir / "Shop_rollback.json"
+            manifest_path.write_text(
+                json.dumps(
+                    {
+                        "originalUiPath": "Assets/HUDs/Shop/Shop.ui",
+                        "originalAssetId": "aid_shop",
+                        "backupUiPath": bkp_ui.resolve().as_posix(),
+                        "backupMetaPath": None,
+                        "isLocalMode": True,
+                        "registrations": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            class _DummyClient:
+                def call_tool(self, name: str, args: dict) -> dict:
+                    if name == "fc-asset-registration-list":
+                        return {"registrations": []}
+                    return {}
+
+            # Call without project_root to verify ancestor detection finds Proj/ (not Assets/)
+            res = rewire.rollback_ui_replacement(manifest_path, _DummyClient())
+            self.assertTrue(res["ok"])
+            self.assertEqual(json.loads(orig_ui.read_text(encoding="utf-8")), {"original": True})
 
 
 if __name__ == "__main__":

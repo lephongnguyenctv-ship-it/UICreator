@@ -162,6 +162,7 @@ def build_preprocess_plan(
     spec_overrides: dict[str, dict[str, Any]] | None = None,
     forced_scale: float | None = None,
     max_dim: int | None = None,
+    catalog_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Build deterministic list of sprite resize/border/compression operations."""
     slices = manifest.get("slices") or {}
@@ -178,18 +179,40 @@ def build_preprocess_plan(
         if selected_ids is None and not has_spec and not warns:
             continue
 
-        src_rel = str(rec.get("source_file") or rec.get("file") or "").strip()
+        file_rel = str(rec.get("file") or "").strip()
+        src_rel = str(rec.get("source_file") or file_rel).strip()
         if not src_rel or src_rel.startswith("lib://"):
             continue
-        png_path = (project_root / src_rel).resolve()
+        # Never overwrite a multi-sprite packed sheet with a single cropped slice's dimensions
+        cropped_slice_path: Path | None = None
+        if file_rel and src_rel != file_rel:
+            if catalog_dir is not None and (catalog_dir / file_rel).is_file():
+                cropped_slice_path = (catalog_dir / file_rel).resolve()
+            elif (project_root / file_rel).is_file():
+                cropped_slice_path = (project_root / file_rel).resolve()
+        is_cropped_slice = cropped_slice_path is not None
+        if cropped_slice_path is not None:
+            png_path = cropped_slice_path
+        else:
+            png_path = (project_root / src_rel).resolve()
+            if not png_path.is_file() and catalog_dir is not None and file_rel:
+                alt_path = (catalog_dir / file_rel).resolve()
+                if alt_path.is_file():
+                    png_path = alt_path
         if not png_path.is_file():
             continue
 
+        with Image.open(png_path) as im:
+            real_w, real_h = im.size
         w = int(rec.get("width") or 0)
         h = int(rec.get("height") or 0)
-        if w <= 0 or h <= 0:
-            with Image.open(png_path) as im:
-                w, h = im.size
+        if not is_cropped_slice and (w <= 0 or h <= 0 or (real_w != w or real_h != h)):
+            # Guard against mismatch between a packed sheet and single-slice metadata
+            if w > 0 and h > 0 and (real_w > w or real_h > h):
+                continue
+            w, h = real_w, real_h
+        elif w <= 0 or h <= 0:
+            w, h = real_w, real_h
         s9 = rec.get("slice_9")
         s9_list = [int(v) for v in s9[:4]] if isinstance(s9, list) and len(s9) == 4 else None
 
@@ -310,6 +333,7 @@ def main() -> int:
         spec_overrides=spec_overrides,
         forced_scale=args.scale,
         max_dim=args.max_dim,
+        catalog_dir=catalog_dir,
     )
 
     if not plan:
@@ -336,9 +360,10 @@ def main() -> int:
             print(f"  - {sid:24s} {ow}x{oh} ({op['orig_kb']}KB) -> {tw}x{th}  slice9: {os9} -> {ts9}")
             continue
 
-        with Image.open(png_path) as im:
-            resized = resize_premultiplied_rgba(im, tw, th)
-        resized.save(png_path, format="PNG", optimize=True)
+        if (tw, th) != (ow, oh):
+            with Image.open(png_path) as im:
+                resized = resize_premultiplied_rgba(im, tw, th)
+            resized.save(png_path, format="PNG", optimize=True)
 
         png8_note = "no-png8"
         if not args.no_png8:

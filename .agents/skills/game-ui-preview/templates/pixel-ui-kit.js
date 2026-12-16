@@ -143,10 +143,10 @@
     const catalog = getCatalog();
     const rawProjRel = catalog && typeof catalog.project_root_rel === 'string' ? catalog.project_root_rel.trim() : '';
     const projRel = rawProjRel ? (rawProjRel.endsWith('/') ? rawProjRel : rawProjRel + '/') : '../../';
-    if (/^(Assets|assets|Tools|Sprite sheets)\//i.test(f)) {
-      return getCatalogBase() + projRel + f;
+    if (/^(slices|imported|contact_sheets)\//i.test(f)) {
+      return getCatalogBase() + f;
     }
-    return getCatalogBase() + f;
+    return getCatalogBase() + projRel + f;
   }
 
   function loadSlice9Overrides() {
@@ -335,20 +335,18 @@
     const canvas = document.getElementById('game-canvas');
     if (!canvas) return;
     function walkSnap(parent, prefix) {
-      const kids = Array.from(parent.children).filter(c => !isInternalOverlayElement(c));
-      if (!state.origChildrenOrder.has(parent) && kids.length > 0) {
-        state.origChildrenOrder.set(parent, kids.slice());
+      if (parent !== canvas && parent.hasAttribute && (parent.hasAttribute('data-wb-created') || parent.hasAttribute('data-ui-clone-id'))) {
+        return;
       }
-      kids.forEach((child, idx) => {
-        if (child.hasAttribute && child.hasAttribute('data-wb-created')) {
-          const existingId = child.getAttribute('data-wb-path') || state.origCanvasPaths.get(child);
-          if (existingId) {
-            state.origCanvasPaths.set(child, existingId);
-            state.pathToOrigEl.set(existingId, child);
-          }
-          walkSnap(child, existingId || prefix);
-          return;
-        }
+      const origKids = Array.from(parent.children).filter(
+        c =>
+          !isInternalOverlayElement(c) &&
+          !(c.hasAttribute && (c.hasAttribute('data-ui-clone-id') || c.hasAttribute('data-wb-created')))
+      );
+      if (!state.origChildrenOrder.has(parent)) {
+        state.origChildrenOrder.set(parent, origKids.slice());
+      }
+      origKids.forEach((child, idx) => {
         const p = prefix ? `${prefix}.${idx}` : String(idx);
         if (!state.origCanvasPaths.has(child)) {
           state.origCanvasPaths.set(child, p);
@@ -946,6 +944,188 @@
     return Math.abs(a - b) <= eps;
   }
 
+  function isAxisStretched(aMinVal, aMaxVal) {
+    return Math.abs(aMaxVal - aMinVal) > 0.0005;
+  }
+
+  function getStretchAxes(anchorMin, anchorMax) {
+    const aMin = anchorMin || [0.5, 0.5];
+    const aMax = anchorMax || aMin;
+    return {
+      stretchX: isAxisStretched(aMin[0], aMax[0]),
+      stretchY: isAxisStretched(aMin[1], aMax[1]),
+    };
+  }
+
+  function getTransformSlotConfig(stretchX, stretchY) {
+    return [
+      {
+        slot: 'x1',
+        label: stretchX ? 'Left' : 'PosX',
+        field: stretchX ? 'left' : 'posX',
+        min: '',
+        isInset: stretchX,
+      },
+      {
+        slot: 'y1',
+        label: stretchY ? 'Top' : 'PosY',
+        field: stretchY ? 'top' : 'posY',
+        min: '',
+        isInset: stretchY,
+      },
+      {
+        slot: 'x2',
+        label: stretchX ? 'Right' : 'Width',
+        field: stretchX ? 'right' : 'width',
+        min: stretchX ? '' : '1',
+        isInset: stretchX,
+      },
+      {
+        slot: 'y2',
+        label: stretchY ? 'Bottom' : 'Height',
+        field: stretchY ? 'bottom' : 'height',
+        min: stretchY ? '' : '1',
+        isInset: stretchY,
+      },
+    ];
+  }
+
+  function resolveTransformGeometry(tf, parentW, parentH) {
+    const [aMinX, aMinY] = tf && tf.anchorMin ? tf.anchorMin : [0.5, 0.5];
+    const [aMaxX, aMaxY] = tf && tf.anchorMax ? tf.anchorMax : [aMinX, aMinY];
+    const [pivX, pivY] = tf && tf.pivot ? tf.pivot : [0.5, 0.5];
+    const stretchX = isAxisStretched(aMinX, aMaxX);
+    const stretchY = isAxisStretched(aMinY, aMaxY);
+
+    let cssLeft;
+    let width;
+    let left;
+    let right;
+    let posX;
+    if (stretchX) {
+      left = Number.isFinite(tf && tf.left) ? tf.left : 0;
+      right = Number.isFinite(tf && tf.right) ? tf.right : 0;
+      const anchorSpanX = (aMaxX - aMinX) * parentW;
+      width = Math.max(0, anchorSpanX - left - right);
+      cssLeft = aMinX * parentW + left;
+      const anchorRefX = aMinX * parentW + pivX * anchorSpanX;
+      posX = cssLeft + pivX * width - anchorRefX;
+    } else {
+      width = Math.max(1, Number.isFinite(tf && tf.width) ? tf.width : 1);
+      posX = Number.isFinite(tf && tf.posX) ? tf.posX : 0;
+      const anchorPxX = aMinX * parentW;
+      cssLeft = anchorPxX + posX - pivX * width;
+      left = cssLeft - aMinX * parentW;
+      right = aMaxX * parentW - (cssLeft + width);
+    }
+
+    let cssTop;
+    let height;
+    let top;
+    let bottom;
+    let posY;
+    if (stretchY) {
+      top = Number.isFinite(tf && tf.top) ? tf.top : 0;
+      bottom = Number.isFinite(tf && tf.bottom) ? tf.bottom : 0;
+      const anchorSpanY = (aMaxY - aMinY) * parentH;
+      height = Math.max(0, anchorSpanY - top - bottom);
+      cssTop = (1 - aMaxY) * parentH + top;
+      const yBottom = parentH - cssTop - height;
+      const anchorRefY = aMinY * parentH + pivY * anchorSpanY;
+      posY = yBottom + pivY * height - anchorRefY;
+    } else {
+      height = Math.max(1, Number.isFinite(tf && tf.height) ? tf.height : 1);
+      posY = Number.isFinite(tf && tf.posY) ? tf.posY : 0;
+      const anchorPxY = aMinY * parentH;
+      const pivotPxY = anchorPxY + posY;
+      cssTop = parentH - pivotPxY - (1 - pivY) * height;
+      top = cssTop - (1 - aMaxY) * parentH;
+      bottom = parentH - cssTop - height - aMinY * parentH;
+    }
+
+    return {
+      stretchX,
+      stretchY,
+      cssLeft,
+      cssTop,
+      width,
+      height,
+      left,
+      right,
+      top,
+      bottom,
+      posX,
+      posY,
+    };
+  }
+
+  function convertLegacyStretchIfNeeded(tf, parentW, parentH) {
+    if (!tf) return;
+    const [aMinX, aMinY] = tf.anchorMin || [0.5, 0.5];
+    const [aMaxX, aMaxY] = tf.anchorMax || [aMinX, aMinY];
+    const [pivX, pivY] = tf.pivot || [0.5, 0.5];
+
+    if (tf._legacyStretchX && isAxisStretched(aMinX, aMaxX)) {
+      const w = Math.max(0, Number.isFinite(tf.width) ? tf.width : 1);
+      const px = Number.isFinite(tf.posX) ? tf.posX : 0;
+      const oldAnchorX = ((aMinX + aMaxX) / 2) * parentW;
+      const oldCssLeft = oldAnchorX + px - pivX * w;
+      tf.left = roundTfNum(oldCssLeft - aMinX * parentW, 2);
+      tf.right = roundTfNum(aMaxX * parentW - (oldCssLeft + w), 2);
+      tf._legacyStretchX = false;
+    } else if (tf._legacyStretchX) {
+      tf._legacyStretchX = false;
+    }
+
+    if (tf._legacyStretchY && isAxisStretched(aMinY, aMaxY)) {
+      const h = Math.max(0, Number.isFinite(tf.height) ? tf.height : 1);
+      const py = Number.isFinite(tf.posY) ? tf.posY : 0;
+      const oldAnchorY = ((aMinY + aMaxY) / 2) * parentH;
+      const oldPivotY = oldAnchorY + py;
+      const oldCssTop = parentH - oldPivotY - (1 - pivY) * h;
+      const oldYBottom = parentH - oldCssTop - h;
+      tf.top = roundTfNum(oldCssTop - (1 - aMaxY) * parentH, 2);
+      tf.bottom = roundTfNum(oldYBottom - aMinY * parentH, 2);
+      tf._legacyStretchY = false;
+    } else if (tf._legacyStretchY) {
+      tf._legacyStretchY = false;
+    }
+  }
+
+  function serializeTransformEdit(tf) {
+    const aMin = Array.isArray(tf.anchorMin) && tf.anchorMin.length === 2
+      ? [roundTfNum(tf.anchorMin[0], 4), roundTfNum(tf.anchorMin[1], 4)]
+      : [0.5, 0.5];
+    const aMax = Array.isArray(tf.anchorMax) && tf.anchorMax.length === 2
+      ? [roundTfNum(tf.anchorMax[0], 4), roundTfNum(tf.anchorMax[1], 4)]
+      : [...aMin];
+    const piv = Array.isArray(tf.pivot) && tf.pivot.length === 2
+      ? [roundTfNum(tf.pivot[0], 4), roundTfNum(tf.pivot[1], 4)]
+      : [0.5, 0.5];
+    const { stretchX, stretchY } = getStretchAxes(aMin, aMax);
+    const out = {
+      posX: roundTfNum(tf.posX || 0, 2),
+      posY: roundTfNum(tf.posY || 0, 2),
+      width: Math.max(stretchX ? 0 : 1, Math.round(Number.isFinite(tf.width) ? tf.width : 100)),
+      height: Math.max(stretchY ? 0 : 1, Math.round(Number.isFinite(tf.height) ? tf.height : 40)),
+      anchorMin: aMin,
+      anchorMax: aMax,
+      pivot: piv,
+      rotate: roundTfNum(tf.rotate || 0, 2),
+      lockAspect: Boolean(tf.lockAspect),
+      aspectRatio: roundTfNum(tf.aspectRatio || 1, 4),
+    };
+    if (stretchX) {
+      out.left = roundTfNum(Number.isFinite(tf.left) ? tf.left : 0, 2);
+      out.right = roundTfNum(Number.isFinite(tf.right) ? tf.right : 0, 2);
+    }
+    if (stretchY) {
+      out.top = roundTfNum(Number.isFinite(tf.top) ? tf.top : 0, 2);
+      out.bottom = roundTfNum(Number.isFinite(tf.bottom) ? tf.bottom : 0, 2);
+    }
+    return out;
+  }
+
   function clamp01(v) {
     return Math.max(0, Math.min(1, v));
   }
@@ -1019,8 +1199,8 @@
     const y0 = clamp01(aMin[1]);
     const x1 = clamp01(aMax[0]);
     const y1 = clamp01(aMax[1]);
-    const stretchX = Math.abs(x1 - x0) > 0.002;
-    const stretchY = Math.abs(y1 - y0) > 0.002;
+    const stretchX = isAxisStretched(x0, x1);
+    const stretchY = isAxisStretched(y0, y1);
 
     let ix;
     let iw;
@@ -1053,10 +1233,12 @@
     }
 
     const lines = [];
-    if (!stretchX && !stretchY) {
+    if (!stretchX) {
       const ax = roundTfNum(4 + x0 * 28, 2);
-      const ay = roundTfNum(32 - y0 * 28, 2);
       lines.push(`<line x1="${ax}" y1="4" x2="${ax}" y2="32" stroke="#f59e0b" stroke-width="1.2"/>`);
+    }
+    if (!stretchY) {
+      const ay = roundTfNum(32 - y0 * 28, 2);
       lines.push(`<line x1="4" y1="${ay}" x2="32" y2="${ay}" stroke="#f59e0b" stroke-width="1.2"/>`);
     }
 
@@ -1119,23 +1301,35 @@
 
     const parentW = pRect.width / zoom;
     const parentH = pRect.height / zoom;
-    const width = Math.max(1, Math.round(eRect.width / zoom));
-    const height = Math.max(1, Math.round(eRect.height / zoom));
+    const width = Math.max(0, Math.round(eRect.width / zoom));
+    const height = Math.max(0, Math.round(eRect.height / zoom));
     const cssLeft = (eRect.left - pRect.left) / zoom;
     const cssTop = (eRect.top - pRect.top) / zoom;
+    const yBottom = parentH - cssTop - height;
 
-    const anchorPxX = ((anchorMin[0] + anchorMax[0]) / 2) * parentW;
-    const anchorPxY = ((anchorMin[1] + anchorMax[1]) / 2) * parentH;
+    const anchorSpanX = (anchorMax[0] - anchorMin[0]) * parentW;
+    const anchorSpanY = (anchorMax[1] - anchorMin[1]) * parentH;
+    const anchorRefX = anchorMin[0] * parentW + pivot[0] * anchorSpanX;
+    const anchorRefY = anchorMin[1] * parentH + pivot[1] * anchorSpanY;
     const pivotPxX = cssLeft + pivot[0] * width;
-    const pivotPxY = parentH - cssTop - (1 - pivot[1]) * height;
+    const pivotPxY = yBottom + pivot[1] * height;
+
+    const left = roundTfNum(cssLeft - anchorMin[0] * parentW, 2);
+    const right = roundTfNum(anchorMax[0] * parentW - (cssLeft + width), 2);
+    const top = roundTfNum(cssTop - (1 - anchorMax[1]) * parentH, 2);
+    const bottom = roundTfNum(yBottom - anchorMin[1] * parentH, 2);
 
     return {
       parentW,
       parentH,
       cssLeft,
       cssTop,
-      posX: Math.round(pivotPxX - anchorPxX),
-      posY: Math.round(pivotPxY - anchorPxY),
+      posX: Math.round(pivotPxX - anchorRefX),
+      posY: Math.round(pivotPxY - anchorRefY),
+      left,
+      right,
+      top,
+      bottom,
       width,
       height,
       rotate: rotDeg,
@@ -1229,6 +1423,10 @@
         if (measured) {
           existing.posX = measured.posX;
           existing.posY = measured.posY;
+          existing.left = measured.left;
+          existing.right = measured.right;
+          existing.top = measured.top;
+          existing.bottom = measured.bottom;
           existing.width = measured.width;
           existing.height = measured.height;
           if (!existing.lockAspect) {
@@ -1256,6 +1454,10 @@
     const tf = {
       posX: measured ? measured.posX : 0,
       posY: measured ? measured.posY : 0,
+      left: measured ? measured.left : 0,
+      right: measured ? measured.right : 0,
+      top: measured ? measured.top : 0,
+      bottom: measured ? measured.bottom : 0,
       width: measured ? measured.width : 100,
       height: measured ? measured.height : 40,
       anchorMin,
@@ -1268,6 +1470,17 @@
     };
     state.widgetTransforms.set(el, tf);
     return tf;
+  }
+
+  function reapplyAnchoredDescendantTransforms(parentEl) {
+    if (!parentEl || !parentEl.querySelectorAll) return;
+    parentEl.querySelectorAll('*').forEach(desc => {
+      if (isInternalOverlayElement(desc)) return;
+      const descTf = state.widgetTransforms.get(desc);
+      if (descTf && descTf.dirty) {
+        applyWidgetTransformToDom(desc, descTf, { applyCss: true, _skipCascade: true });
+      }
+    });
   }
 
   function applyWidgetTransformToDom(el, tf, options = {}) {
@@ -1288,26 +1501,30 @@
     state.widgetTransforms.set(el, tf);
     state.pendingSavedTransforms.delete(el);
 
-    if (!options.applyCss) {
-      return true;
-    }
-
     const zoom = getCanvasZoomFactor();
     const parentW = pRect.width / zoom;
     const parentH = pRect.height / zoom;
 
-    const width = Math.max(1, Math.round(tf.width));
-    const height = Math.max(1, Math.round(tf.height));
-    const [aMinX, aMinY] = tf.anchorMin;
-    const [aMaxX, aMaxY] = tf.anchorMax;
-    const [pivX, pivY] = tf.pivot;
+    convertLegacyStretchIfNeeded(tf, parentW, parentH);
+    const geom = resolveTransformGeometry(tf, parentW, parentH);
+    tf.width = Math.max(geom.stretchX ? 0 : 1, Math.round(geom.width));
+    tf.height = Math.max(geom.stretchY ? 0 : 1, Math.round(geom.height));
+    tf.posX = roundTfNum(geom.posX, 2);
+    tf.posY = roundTfNum(geom.posY, 2);
+    tf.left = roundTfNum(geom.left, 2);
+    tf.right = roundTfNum(geom.right, 2);
+    tf.top = roundTfNum(geom.top, 2);
+    tf.bottom = roundTfNum(geom.bottom, 2);
 
-    const anchorPxX = ((aMinX + aMaxX) / 2) * parentW;
-    const anchorPxY = ((aMinY + aMaxY) / 2) * parentH;
-    const pivotPxX = anchorPxX + tf.posX;
-    const pivotPxY = anchorPxY + tf.posY;
-    const targetCssLeft = pivotPxX - pivX * width;
-    const targetCssTop = parentH - pivotPxY - (1 - pivY) * height;
+    if (!options.applyCss) {
+      return true;
+    }
+
+    const width = Math.max(geom.stretchX ? 0 : 1, Math.round(geom.width));
+    const height = Math.max(geom.stretchY ? 0 : 1, Math.round(geom.height));
+    const [pivX, pivY] = tf.pivot || [0.5, 0.5];
+    const targetCssLeft = geom.cssLeft;
+    const targetCssTop = geom.cssTop;
 
     const cs = getComputedStyle(el);
     if (cs.display === 'inline') {
@@ -1344,6 +1561,10 @@
     el.style.transformOrigin = `${roundTfNum(pivX * 100, 2)}% ${roundTfNum((1 - pivY) * 100, 2)}%`;
     el.style.rotate = tf.rotate ? `${roundTfNum(tf.rotate, 2)}deg` : '';
 
+    if (!options._skipCascade) {
+      reapplyAnchoredDescendantTransforms(el);
+    }
+
     return true;
   }
 
@@ -1352,18 +1573,7 @@
     const pathKey = getElementCanvasPath(el);
     if (pathKey) {
       const edits = loadUiEdits();
-      edits.transformEdits[pathKey] = {
-        posX: roundTfNum(tf.posX, 2),
-        posY: roundTfNum(tf.posY, 2),
-        width: Math.max(1, Math.round(tf.width)),
-        height: Math.max(1, Math.round(tf.height)),
-        anchorMin: [roundTfNum(tf.anchorMin[0], 4), roundTfNum(tf.anchorMin[1], 4)],
-        anchorMax: [roundTfNum(tf.anchorMax[0], 4), roundTfNum(tf.anchorMax[1], 4)],
-        pivot: [roundTfNum(tf.pivot[0], 4), roundTfNum(tf.pivot[1], 4)],
-        rotate: roundTfNum(tf.rotate || 0, 2),
-        lockAspect: Boolean(tf.lockAspect),
-        aspectRatio: roundTfNum(tf.aspectRatio || 1, 4),
-      };
+      edits.transformEdits[pathKey] = serializeTransformEdit(tf);
       saveUiEdits(edits);
     }
     if (persistToServer) {
@@ -1377,12 +1587,12 @@
     document.querySelectorAll('#game-canvas *').forEach(el => {
       const pending = state.pendingSavedTransforms.get(el);
       if (pending) {
-        applyWidgetTransformToDom(el, pending, { applyCss: Boolean(pending.dirty) });
+        applyWidgetTransformToDom(el, pending, { applyCss: Boolean(pending.dirty), _skipCascade: true });
       }
     });
   }
 
-  function recalculatePosForNewAnchor(el, tf, nextAnchorMin, nextAnchorMax) {
+  function recalculatePosForNewAnchor(el, tf, nextAnchorMin, nextAnchorMax, nextPivot = null) {
     const parent = getTransformParent(el);
     if (!parent) return;
     const pRect = parent.getBoundingClientRect();
@@ -1390,22 +1600,53 @@
     const parentW = pRect.width > 0 ? pRect.width / zoom : 1280;
     const parentH = pRect.height > 0 ? pRect.height / zoom : 720;
 
-    // Compute current visual pivot in parent Craftland coordinates from old anchor+pos
-    const oldAnchorX = ((tf.anchorMin[0] + tf.anchorMax[0]) / 2) * parentW;
-    const oldAnchorY = ((tf.anchorMin[1] + tf.anchorMax[1]) / 2) * parentH;
-    const pivotPxX = oldAnchorX + tf.posX;
-    const pivotPxY = oldAnchorY + tf.posY;
+    // Resolve current visual box in parent coordinates before changing anchors/pivot
+    convertLegacyStretchIfNeeded(tf, parentW, parentH);
+    const measured = !tf.dirty ? measureElementTransformBox(el, tf.anchorMin, tf.anchorMax, tf.pivot, tf.rotate || 0) : null;
+    const prevGeom = measured
+      ? { cssLeft: measured.cssLeft, cssTop: measured.cssTop, width: measured.width, height: measured.height }
+      : resolveTransformGeometry(tf, parentW, parentH);
 
-    const newAnchorX = ((nextAnchorMin[0] + nextAnchorMax[0]) / 2) * parentW;
-    const newAnchorY = ((nextAnchorMin[1] + nextAnchorMax[1]) / 2) * parentH;
+    const nx0 = roundTfNum(nextAnchorMin[0], 4);
+    const ny0 = roundTfNum(nextAnchorMin[1], 4);
+    const nx1 = roundTfNum(nextAnchorMax[0], 4);
+    const ny1 = roundTfNum(nextAnchorMax[1], 4);
+    tf.anchorMin = [nx0, ny0];
+    tf.anchorMax = [nx1, ny1];
+    if (Array.isArray(nextPivot) && nextPivot.length === 2) {
+      tf.pivot = [roundTfNum(nextPivot[0], 4), roundTfNum(nextPivot[1], 4)];
+    }
+    tf._legacyStretchX = false;
+    tf._legacyStretchY = false;
 
-    tf.anchorMin = [roundTfNum(nextAnchorMin[0], 4), roundTfNum(nextAnchorMin[1], 4)];
-    tf.anchorMax = [roundTfNum(nextAnchorMax[0], 4), roundTfNum(nextAnchorMax[1], 4)];
-    tf.posX = Math.round(pivotPxX - newAnchorX);
-    tf.posY = Math.round(pivotPxY - newAnchorY);
+    const [pivX, pivY] = tf.pivot || [0.5, 0.5];
+    const stretchX = isAxisStretched(nx0, nx1);
+    const stretchY = isAxisStretched(ny0, ny1);
+    const curW = Math.max(stretchX ? 0 : 1, prevGeom.width);
+    const curH = Math.max(stretchY ? 0 : 1, prevGeom.height);
+    const curLeft = prevGeom.cssLeft;
+    const curTop = prevGeom.cssTop;
+    const curYBottom = parentH - curTop - curH;
+
+    const anchorSpanX = (nx1 - nx0) * parentW;
+    const anchorSpanY = (ny1 - ny0) * parentH;
+    const anchorRefX = nx0 * parentW + pivX * anchorSpanX;
+    const anchorRefY = ny0 * parentH + pivY * anchorSpanY;
+
+    tf.width = Math.max(stretchX ? 0 : 1, Math.round(curW));
+    tf.height = Math.max(stretchY ? 0 : 1, Math.round(curH));
+    tf.left = roundTfNum(curLeft - nx0 * parentW, 2);
+    tf.right = roundTfNum(nx1 * parentW - (curLeft + curW), 2);
+    tf.top = roundTfNum(curTop - (1 - ny1) * parentH, 2);
+    tf.bottom = roundTfNum(curYBottom - ny0 * parentH, 2);
+    tf.posX = roundTfNum(curLeft + pivX * curW - anchorRefX, 2);
+    tf.posY = roundTfNum(curYBottom + pivY * curH - anchorRefY, 2);
+    if (!stretchX && !stretchY && curH > 0 && !tf.lockAspect) {
+      tf.aspectRatio = curW / curH;
+    }
   }
 
-  function snapWidgetTransformToAnchor(el, tf, aMin, aMax) {
+  function snapWidgetTransformToAnchor(el, tf, aMin, aMax, options = {}) {
     const parent = getTransformParent(el);
     if (!parent) return;
     const pRect = parent.getBoundingClientRect();
@@ -1413,55 +1654,60 @@
     const parentW = pRect.width > 0 ? pRect.width / zoom : 1280;
     const parentH = pRect.height > 0 ? pRect.height / zoom : 720;
 
-    tf.anchorMin = [roundTfNum(aMin[0], 4), roundTfNum(aMin[1], 4)];
-    tf.anchorMax = [roundTfNum(aMax[0], 4), roundTfNum(aMax[1], 4)];
+    const aMinX = roundTfNum(aMin[0], 4);
+    const aMinY = roundTfNum(aMin[1], 4);
+    const aMaxX = roundTfNum(aMax[0], 4);
+    const aMaxY = roundTfNum(aMax[1], 4);
+    tf.anchorMin = [aMinX, aMinY];
+    tf.anchorMax = [aMaxX, aMaxY];
+    if (options && options.setPivot) {
+      tf.pivot = [roundTfNum((aMinX + aMaxX) / 2, 4), roundTfNum((aMinY + aMaxY) / 2, 4)];
+    }
+    tf._legacyStretchX = false;
+    tf._legacyStretchY = false;
 
-    const [aMinX, aMinY] = tf.anchorMin;
-    const [aMaxX, aMaxY] = tf.anchorMax;
-    const [pivX, pivY] = tf.pivot;
-    const stretchX = tfNear(aMinX, 0) && tfNear(aMaxX, 1);
-    const stretchY = tfNear(aMinY, 0) && tfNear(aMaxY, 1);
-
-    if (stretchX) {
-      tf.width = Math.max(1, Math.round(parentW));
-    }
-    if (stretchY) {
-      tf.height = Math.max(1, Math.round(parentH));
-    }
-    if (tf.lockAspect && tf.aspectRatio > 0) {
-      if (stretchX && !stretchY) {
-        tf.height = Math.max(1, Math.round(tf.width / tf.aspectRatio));
-      } else if (stretchY && !stretchX) {
-        tf.width = Math.max(1, Math.round(tf.height * tf.aspectRatio));
-      } else if (stretchX && stretchY) {
-        tf.aspectRatio = tf.height > 0 ? tf.width / tf.height : 1;
-      }
-    } else {
-      tf.aspectRatio = tf.height > 0 ? tf.width / tf.height : 1;
-    }
+    const [pivX, pivY] = tf.pivot || [0.5, 0.5];
+    const stretchX = isAxisStretched(aMinX, aMaxX);
+    const stretchY = isAxisStretched(aMinY, aMaxY);
 
     if (stretchX) {
-      tf.posX = Math.round((pivX - 0.5) * tf.width);
-    } else if (tfNear(aMinX, 0) && tfNear(aMaxX, 0)) {
-      tf.posX = Math.round(pivX * tf.width);
-    } else if (tfNear(aMinX, 0.5) && tfNear(aMaxX, 0.5)) {
-      tf.posX = Math.round((pivX - 0.5) * tf.width);
-    } else if (tfNear(aMinX, 1) && tfNear(aMaxX, 1)) {
-      tf.posX = Math.round((pivX - 1) * tf.width);
-    } else {
+      tf.left = 0;
+      tf.right = 0;
+      tf.width = Math.max(0, Math.round((aMaxX - aMinX) * parentW));
       tf.posX = 0;
+    } else {
+      tf.width = Math.max(1, Math.round(tf.width || 1));
+      if (tfNear(aMinX, 0)) {
+        tf.posX = roundTfNum(pivX * tf.width, 2);
+      } else if (tfNear(aMinX, 0.5)) {
+        tf.posX = roundTfNum((pivX - 0.5) * tf.width, 2);
+      } else if (tfNear(aMinX, 1)) {
+        tf.posX = roundTfNum((pivX - 1) * tf.width, 2);
+      } else {
+        tf.posX = 0;
+      }
     }
 
     if (stretchY) {
-      tf.posY = Math.round((pivY - 0.5) * tf.height);
-    } else if (tfNear(aMinY, 1) && tfNear(aMaxY, 1)) {
-      tf.posY = -Math.round((1 - pivY) * tf.height);
-    } else if (tfNear(aMinY, 0.5) && tfNear(aMaxY, 0.5)) {
-      tf.posY = Math.round((pivY - 0.5) * tf.height);
-    } else if (tfNear(aMinY, 0) && tfNear(aMaxY, 0)) {
-      tf.posY = Math.round(pivY * tf.height);
-    } else {
+      tf.top = 0;
+      tf.bottom = 0;
+      tf.height = Math.max(0, Math.round((aMaxY - aMinY) * parentH));
       tf.posY = 0;
+    } else {
+      tf.height = Math.max(1, Math.round(tf.height || 1));
+      if (tfNear(aMinY, 1)) {
+        tf.posY = roundTfNum(-(1 - pivY) * tf.height, 2);
+      } else if (tfNear(aMinY, 0.5)) {
+        tf.posY = roundTfNum((pivY - 0.5) * tf.height, 2);
+      } else if (tfNear(aMinY, 0)) {
+        tf.posY = roundTfNum(pivY * tf.height, 2);
+      } else {
+        tf.posY = 0;
+      }
+    }
+
+    if (!stretchX && !stretchY && tf.height > 0 && !tf.lockAspect) {
+      tf.aspectRatio = tf.width / tf.height;
     }
 
     tf.dirty = true;
@@ -1482,6 +1728,7 @@
     }
     state.widgetTransforms.delete(el);
     state.pendingSavedTransforms.delete(el);
+    reapplyAnchoredDescendantTransforms(el);
   }
 
   function ensureHoverHighlightLayer() {
@@ -1514,18 +1761,15 @@
           const parentTop = (pRect.top - cRect.top) / zoom;
           const parentW = pRect.width / zoom;
           const parentH = pRect.height / zoom;
-          const [aMinX, aMinY] = tf.anchorMin;
-          const [aMaxX, aMaxY] = tf.anchorMax;
-          const [pivX, pivY] = tf.pivot;
-          const anchorPxX = ((aMinX + aMaxX) / 2) * parentW;
-          const anchorPxY = ((aMinY + aMaxY) / 2) * parentH;
-          const boxLeft = parentLeft + anchorPxX + tf.posX - pivX * tf.width;
-          const boxTop = parentTop + (parentH - (anchorPxY + tf.posY)) - (1 - pivY) * tf.height;
+          const [pivX, pivY] = tf.pivot || [0.5, 0.5];
+          const geom = resolveTransformGeometry(tf, parentW, parentH);
+          const boxLeft = parentLeft + geom.cssLeft;
+          const boxTop = parentTop + geom.cssTop;
           return {
             left: boxLeft,
             top: boxTop,
-            width: Math.max(1, tf.width),
-            height: Math.max(1, tf.height),
+            width: Math.max(1, geom.width),
+            height: Math.max(1, geom.height),
             originX: roundTfNum(pivX * 100, 2),
             originY: roundTfNum((1 - pivY) * 100, 2),
             rotate: roundTfNum(tf.rotate || 0, 2),
@@ -1702,10 +1946,11 @@
     const aTop = parentTop + (1 - aMaxY) * parentH;
     const aBottom = parentTop + (1 - aMinY) * parentH;
 
-    const anchorPxX = ((aMinX + aMaxX) / 2) * parentW;
-    const anchorPxY = ((aMinY + aMaxY) / 2) * parentH;
-    const boxLeft = parentLeft + anchorPxX + tf.posX - pivX * tf.width;
-    const boxTop = parentTop + (parentH - (anchorPxY + tf.posY)) - (1 - pivY) * tf.height;
+    const geom = resolveTransformGeometry(tf, parentW, parentH);
+    const boxLeft = parentLeft + geom.cssLeft;
+    const boxTop = parentTop + geom.cssTop;
+    const gizmoWidth = Math.max(1, Math.round(geom.width));
+    const gizmoHeight = Math.max(1, Math.round(geom.height));
 
     const anchorPieces = [];
     const sameAnchorPt = tfNear(aMinX, aMaxX) && tfNear(aMinY, aMaxY);
@@ -1746,7 +1991,7 @@
       ${anchorPieces.join('')}
       <div
         class="px-gizmo-box"
-        style="left:${roundTfNum(boxLeft, 1)}px;top:${roundTfNum(boxTop, 1)}px;width:${Math.max(1, Math.round(tf.width))}px;height:${Math.max(1, Math.round(tf.height))}px;transform-origin:${originX}% ${originY}%;rotate:${rotDeg}deg;"
+        style="left:${roundTfNum(boxLeft, 1)}px;top:${roundTfNum(boxTop, 1)}px;width:${gizmoWidth}px;height:${gizmoHeight}px;transform-origin:${originX}% ${originY}%;rotate:${rotDeg}deg;"
       >
         <div class="px-gizmo-move-bar" data-tf-drag-move title="Drag to move widget">✥ ${escapeHtml(roleLabel)}</div>
         <div class="px-gizmo-pivot" style="left:${originX}%;top:${originY}%;" title="Pivot (${roundTfNum(pivX, 2)}, ${roundTfNum(pivY, 2)})"></div>
@@ -1764,8 +2009,8 @@
       el,
       boxLeft,
       boxTop,
-      width: Math.max(1, Math.round(tf.width)),
-      height: Math.max(1, Math.round(tf.height)),
+      width: gizmoWidth,
+      height: gizmoHeight,
       pivX,
       pivY,
       rotate: tf.rotate || 0,
@@ -1776,9 +2021,17 @@
 
   function syncTransformInspectorWidgets(el, tf) {
     if (!el || !tf || state.selectedEl !== el) return;
+    const { stretchX, stretchY } = getStretchAxes(tf.anchorMin, tf.anchorMax);
+    const slotDefs = getTransformSlotConfig(stretchX, stretchY);
+    const active = document.activeElement;
+
     const fieldMap = {
       posX: formatTfVal(tf.posX, 1),
       posY: formatTfVal(tf.posY, 1),
+      left: formatTfVal(tf.left, 1),
+      right: formatTfVal(tf.right, 1),
+      top: formatTfVal(tf.top, 1),
+      bottom: formatTfVal(tf.bottom, 1),
       width: String(Math.max(1, Math.round(tf.width))),
       height: String(Math.max(1, Math.round(tf.height))),
       anchorMinX: formatTfVal(tf.anchorMin[0], 3),
@@ -1789,11 +2042,31 @@
       pivotY: formatTfVal(tf.pivot[1], 3),
       rotate: formatTfVal(tf.rotate || 0, 2),
     };
-    const active = document.activeElement;
-    Object.entries(fieldMap).forEach(([key, val]) => {
+
+    slotDefs.forEach(s => {
+      const cell = document.querySelector(`[data-tf-slot="${s.slot}"]`);
+      if (!cell) return;
+      cell.setAttribute('data-tf-scrub', s.field);
+      const lbl = cell.querySelector('label');
+      if (lbl) lbl.textContent = s.label;
+      const edge = cell.querySelector('[data-tf-scrub-handle]');
+      if (edge) edge.setAttribute('data-tf-scrub-handle', s.field);
+      const inp = cell.querySelector('input[data-tf-input]');
+      if (inp) {
+        const prevField = inp.getAttribute('data-tf-input');
+        inp.setAttribute('data-tf-input', s.field);
+        if (s.min) inp.setAttribute('min', s.min);
+        else inp.removeAttribute('min');
+        if (inp !== active || prevField !== s.field) {
+          inp.value = fieldMap[s.field];
+        }
+      }
+    });
+
+    ['anchorMinX', 'anchorMinY', 'anchorMaxX', 'anchorMaxY', 'pivotX', 'pivotY', 'rotate'].forEach(key => {
       const inp = document.querySelector(`[data-tf-input="${key}"]`);
       if (inp && inp !== active) {
-        inp.value = val;
+        inp.value = fieldMap[key];
       }
     });
 
@@ -1811,8 +2084,13 @@
 
     const lockBtn = document.querySelector('[data-tf-lock-aspect]');
     if (lockBtn) {
-      lockBtn.classList.toggle('is-active', Boolean(tf.lockAspect));
-      lockBtn.setAttribute('aria-pressed', tf.lockAspect ? 'true' : 'false');
+      const canLockAspect = !stretchX && !stretchY;
+      lockBtn.disabled = !canLockAspect;
+      lockBtn.classList.toggle('is-active', canLockAspect && Boolean(tf.lockAspect));
+      lockBtn.setAttribute('aria-pressed', canLockAspect && tf.lockAspect ? 'true' : 'false');
+      lockBtn.title = canLockAspect
+        ? 'Lock Width/Height Aspect Ratio'
+        : 'Aspect ratio lock requires fixed Width & Height (non-stretched anchors)';
     }
 
     updateInspectorGeometryReadout();
@@ -1824,6 +2102,28 @@
     const tf = getWidgetTransformState(el);
     if (!tf) return '';
     const { hLabel, vLabel, preset } = getAnchorAxisLabels(tf.anchorMin, tf.anchorMax);
+    const { stretchX, stretchY } = getStretchAxes(tf.anchorMin, tf.anchorMax);
+    const canLockAspect = !stretchX && !stretchY;
+    const [slotX1, slotY1, slotX2, slotY2] = getTransformSlotConfig(stretchX, stretchY);
+    const slotValueMap = {
+      posX: formatTfVal(tf.posX, 1),
+      posY: formatTfVal(tf.posY, 1),
+      left: formatTfVal(tf.left, 1),
+      right: formatTfVal(tf.right, 1),
+      top: formatTfVal(tf.top, 1),
+      bottom: formatTfVal(tf.bottom, 1),
+      width: String(Math.max(1, Math.round(tf.width))),
+      height: String(Math.max(1, Math.round(tf.height))),
+    };
+    const renderSlotCell = s => `
+      <div class="wb-tf-num-cell" data-tf-slot="${s.slot}" data-tf-scrub="${s.field}">
+        <label for="wb-tf-slot-${s.slot}">${escapeHtml(s.label)}</label>
+        <div class="wb-tf-input-box">
+          <span class="wb-tf-scrub-edge" data-tf-scrub-handle="${s.field}" title="Drag left/right on left border to adjust"></span>
+          <input id="wb-tf-slot-${s.slot}" type="number"${s.min ? ` min="${s.min}"` : ''} step="1" value="${escapeHtml(slotValueMap[s.field])}" data-tf-input="${s.field}">
+        </div>
+      </div>
+    `;
     const isCollapsed = Boolean(state.transformCollapsed);
     const isPresetOpen = Boolean(state.anchorPresetOpen);
     const isMenuOpen = Boolean(state.transformMenuOpen);
@@ -1835,7 +2135,7 @@
           type="button"
           class="wb-tf-preset-tile${isActive ? ' is-active' : ''}"
           data-tf-preset-pick="${p.id}"
-          title="${p.vLabel}-${p.hLabel} (Click: keep position • Alt/Shift+Click: snap)"
+          title="${p.vLabel}-${p.hLabel} (Click: anchor • Shift: +pivot • Alt: +position/fill)"
           aria-label="${p.vLabel} ${p.hLabel} Anchor Preset"
         >
           ${renderAnchorPresetSvg(p.aMin, p.aMax, 34)}
@@ -1889,47 +2189,24 @@
               </button>
               <div id="wb-tf-preset-popover" class="wb-tf-preset-popover${isPresetOpen ? ' is-open' : ''}" role="dialog" aria-label="Anchor Presets">
                 <div class="wb-tf-preset-grid">${presetsGridHtml}</div>
-                <div class="wb-tf-preset-hint">Click: set anchor • Alt/Shift+Click: snap</div>
+                <div class="wb-tf-preset-hint">Click: anchor • Shift: +pivot • Alt: +position/fill</div>
               </div>
             </div>
 
             <div class="wb-tf-fields-grid">
-              <div class="wb-tf-num-cell" data-tf-scrub="posX">
-                <label for="wb-tf-posx">PosX</label>
-                <div class="wb-tf-input-box">
-                  <span class="wb-tf-scrub-edge" data-tf-scrub-handle="posX" title="Drag left/right on left border to adjust"></span>
-                  <input id="wb-tf-posx" type="number" step="1" value="${escapeHtml(formatTfVal(tf.posX, 1))}" data-tf-input="posX">
-                </div>
-              </div>
-              <div class="wb-tf-num-cell" data-tf-scrub="posY">
-                <label for="wb-tf-posy">PosY</label>
-                <div class="wb-tf-input-box">
-                  <span class="wb-tf-scrub-edge" data-tf-scrub-handle="posY" title="Drag left/right on left border to adjust"></span>
-                  <input id="wb-tf-posy" type="number" step="1" value="${escapeHtml(formatTfVal(tf.posY, 1))}" data-tf-input="posY">
-                </div>
-              </div>
+              ${renderSlotCell(slotX1)}
+              ${renderSlotCell(slotY1)}
               <span></span>
               <span></span>
-              <div class="wb-tf-num-cell" data-tf-scrub="width">
-                <label for="wb-tf-width">Width</label>
-                <div class="wb-tf-input-box">
-                  <span class="wb-tf-scrub-edge" data-tf-scrub-handle="width" title="Drag left/right on left border to adjust"></span>
-                  <input id="wb-tf-width" type="number" min="1" step="1" value="${Math.max(1, Math.round(tf.width))}" data-tf-input="width">
-                </div>
-              </div>
-              <div class="wb-tf-num-cell" data-tf-scrub="height">
-                <label for="wb-tf-height">Height</label>
-                <div class="wb-tf-input-box">
-                  <span class="wb-tf-scrub-edge" data-tf-scrub-handle="height" title="Drag left/right on left border to adjust"></span>
-                  <input id="wb-tf-height" type="number" min="1" step="1" value="${Math.max(1, Math.round(tf.height))}" data-tf-input="height">
-                </div>
-              </div>
+              ${renderSlotCell(slotX2)}
+              ${renderSlotCell(slotY2)}
               <button
                 type="button"
-                class="wb-tf-icon-btn${tf.lockAspect ? ' is-active' : ''}"
+                class="wb-tf-icon-btn${canLockAspect && tf.lockAspect ? ' is-active' : ''}"
                 data-tf-lock-aspect
-                aria-pressed="${tf.lockAspect ? 'true' : 'false'}"
-                title="Lock Width/Height Aspect Ratio"
+                ${canLockAspect ? '' : 'disabled'}
+                aria-pressed="${canLockAspect && tf.lockAspect ? 'true' : 'false'}"
+                title="${canLockAspect ? 'Lock Width/Height Aspect Ratio' : 'Aspect ratio lock requires fixed Width & Height (non-stretched anchors)'}"
                 aria-label="Lock Aspect Ratio"
               >${linkIconSvg}</button>
               <button
@@ -2754,36 +3031,23 @@
       else targetEl.setAttribute('data-tint', orig.dataTint);
       if (orig.dataTintMode === null) targetEl.removeAttribute('data-tint-mode');
       else targetEl.setAttribute('data-tint-mode', orig.dataTintMode);
-    } else {
-      targetEl.style.opacity = '';
-      targetEl.classList.remove(
-        'px-9slice-no-center',
-        'px-img-simple',
-        'px-img-tiled',
-        'px-img-fit',
-        'px-img-filled',
-        'px-flip-active',
-        'px-btn-passthrough',
-        'px-has-grad',
-        'px-img-grad'
-      );
-    }
-    if (orig && orig.hadFlip) {
-      if (orig.flipXVal) targetEl.style.setProperty('--px-flip-x', orig.flipXVal);
-      else targetEl.style.removeProperty('--px-flip-x');
-      if (orig.flipYVal) targetEl.style.setProperty('--px-flip-y', orig.flipYVal);
-      else targetEl.style.removeProperty('--px-flip-y');
-    } else {
-      targetEl.style.removeProperty('--px-flip-x');
-      targetEl.style.removeProperty('--px-flip-y');
-    }
-    targetEl.style.removeProperty('--px-fill-clip');
-    targetEl.style.removeProperty('--px-fill-mask');
-    targetEl.style.removeProperty('--px-grad-bg');
-    const existingGrad = Array.from(targetEl.children).find(c => c.classList && c.classList.contains('px-grad-overlay'));
-    if (existingGrad) existingGrad.remove();
-    if (hostEl && hostEl !== targetEl) {
-      hostEl.classList.remove('px-btn-passthrough');
+      if (orig.hadFlip) {
+        if (orig.flipXVal) targetEl.style.setProperty('--px-flip-x', orig.flipXVal);
+        else targetEl.style.removeProperty('--px-flip-x');
+        if (orig.flipYVal) targetEl.style.setProperty('--px-flip-y', orig.flipYVal);
+        else targetEl.style.removeProperty('--px-flip-y');
+      } else {
+        targetEl.style.removeProperty('--px-flip-x');
+        targetEl.style.removeProperty('--px-flip-y');
+      }
+      targetEl.style.removeProperty('--px-fill-clip');
+      targetEl.style.removeProperty('--px-fill-mask');
+      targetEl.style.removeProperty('--px-grad-bg');
+      const existingGrad = Array.from(targetEl.children).find(c => c.classList && c.classList.contains('px-grad-overlay'));
+      if (existingGrad) existingGrad.remove();
+      if (hostEl && hostEl !== targetEl) {
+        hostEl.classList.remove('px-btn-passthrough');
+      }
     }
     state.widgetImageStates.delete(targetEl);
     applyTintToElement(targetEl, targetEl.getAttribute('data-slice-id'));
@@ -3602,6 +3866,10 @@
       return {
         posX: 0,
         posY: 0,
+        left: 0,
+        right: 0,
+        top: 0,
+        bottom: 0,
         width: 120,
         height: 120,
         anchorMin: [0.5, 0.5],
@@ -3615,6 +3883,10 @@
     return {
       posX: tf.posX || 0,
       posY: tf.posY || 0,
+      left: Number.isFinite(tf.left) ? tf.left : 0,
+      right: Number.isFinite(tf.right) ? tf.right : 0,
+      top: Number.isFinite(tf.top) ? tf.top : 0,
+      bottom: Number.isFinite(tf.bottom) ? tf.bottom : 0,
       width: tf.width || 120,
       height: tf.height || 120,
       anchorMin: [...(tf.anchorMin || [0.5, 0.5])],
@@ -3674,15 +3946,22 @@
 
     const width = Math.max(1, Math.round(box.width));
     const height = Math.max(1, Math.round(box.height));
+    const yBottom = parentH - newCssTop - height;
 
-    const anchorPxX = ((anchorMin[0] + anchorMax[0]) / 2) * parentW;
-    const anchorPxY = ((anchorMin[1] + anchorMax[1]) / 2) * parentH;
+    const anchorSpanX = (anchorMax[0] - anchorMin[0]) * parentW;
+    const anchorSpanY = (anchorMax[1] - anchorMin[1]) * parentH;
+    const anchorRefX = anchorMin[0] * parentW + pivot[0] * anchorSpanX;
+    const anchorRefY = anchorMin[1] * parentH + pivot[1] * anchorSpanY;
     const pivotPxX = newCssLeft + pivot[0] * width;
-    const pivotPxY = parentH - newCssTop - (1 - pivot[1]) * height;
+    const pivotPxY = yBottom + pivot[1] * height;
 
     return {
-      posX: Math.round(pivotPxX - anchorPxX),
-      posY: Math.round(pivotPxY - anchorPxY),
+      posX: Math.round(pivotPxX - anchorRefX),
+      posY: Math.round(pivotPxY - anchorRefY),
+      left: roundTfNum(newCssLeft - anchorMin[0] * parentW, 2),
+      right: roundTfNum(anchorMax[0] * parentW - (newCssLeft + width), 2),
+      top: roundTfNum(newCssTop - (1 - anchorMax[1]) * parentH, 2),
+      bottom: roundTfNum(yBottom - anchorMin[1] * parentH, 2),
       width,
       height,
       anchorMin,
@@ -3698,18 +3977,7 @@
   function writeTransformEditEntry(edits, pathKey, tf) {
     if (!edits || !pathKey || !tf) return;
     edits.transformEdits = edits.transformEdits || {};
-    edits.transformEdits[pathKey] = {
-      posX: roundTfNum(tf.posX, 2),
-      posY: roundTfNum(tf.posY, 2),
-      width: Math.max(1, Math.round(tf.width)),
-      height: Math.max(1, Math.round(tf.height)),
-      anchorMin: [roundTfNum(tf.anchorMin[0], 4), roundTfNum(tf.anchorMin[1], 4)],
-      anchorMax: [roundTfNum(tf.anchorMax[0], 4), roundTfNum(tf.anchorMax[1], 4)],
-      pivot: [roundTfNum(tf.pivot[0], 4), roundTfNum(tf.pivot[1], 4)],
-      rotate: roundTfNum(tf.rotate || 0, 2),
-      lockAspect: Boolean(tf.lockAspect),
-      aspectRatio: roundTfNum(tf.aspectRatio || 1, 4),
-    };
+    edits.transformEdits[pathKey] = serializeTransformEdit(tf);
   }
 
   function refreshWorkbenchViewsAfterStructureChange() {
@@ -3873,6 +4141,7 @@
       writeTransformEditEntry(edits, id, wrapperTf);
     }
 
+    snapshotWidgetOriginals(targetEl);
     targetEl.style.position = 'absolute';
     const piv = box.prevTf.pivot || [0.5, 0.5];
     const childTf = {
@@ -3920,6 +4189,7 @@
     }
 
     if (newParentIsLayout) {
+      snapshotWidgetOriginals(srcEl);
       srcEl.style.position = 'relative';
       srcEl.style.left = '';
       srcEl.style.top = '';
@@ -3934,6 +4204,7 @@
       return tf;
     }
 
+    snapshotWidgetOriginals(srcEl);
     srcEl.style.position = 'absolute';
     if (!box.visible) {
       return getWidgetTransformState(srcEl);
@@ -4032,6 +4303,9 @@
     ) {
       return Promise.resolve({ ok: false });
     }
+    if (targetEl.hasAttribute('data-ui-clone-id')) {
+      return Promise.resolve({ ok: Boolean(deleteWidgetElement(targetEl)) });
+    }
     snapshotOriginalCanvasPaths();
     const targetKey = getElementCanvasPath(targetEl);
     if (!targetKey) return Promise.resolve({ ok: false });
@@ -4101,7 +4375,8 @@
       const op = ops[i];
       if (!op || typeof op !== 'object') continue;
       if (op.op === 'create') {
-        if (!op.id || state.pathToOrigEl.has(op.id)) continue;
+        const existingCreate = op.id ? state.pathToOrigEl.get(op.id) : null;
+        if (!op.id || (existingCreate && canvas.contains(existingCreate))) continue;
         const parentEl = op.parentKey === '__canvas__' ? canvas : resolveElementByCanvasPath(op.parentKey);
         if (!parentEl || isTextLeafEntity(parentEl)) continue;
         const el = createCraftlandEntityElement({
@@ -4117,7 +4392,8 @@
         }
         applied += 1;
       } else if (op.op === 'wrap') {
-        if (!op.id || state.pathToOrigEl.has(op.id)) continue;
+        const existingWrap = op.id ? state.pathToOrigEl.get(op.id) : null;
+        if (!op.id || (existingWrap && canvas.contains(existingWrap))) continue;
         const targetEl = resolveElementByCanvasPath(op.targetKey);
         if (!targetEl || !targetEl.parentElement || targetEl.hasAttribute('data-ui-view')) continue;
         const oldParent = targetEl.parentElement;
@@ -4133,8 +4409,13 @@
         if (isCssLayoutContainer(oldParent)) {
           wrapperEl.style.position = 'relative';
         }
+        snapshotWidgetOriginals(targetEl);
         targetEl.style.position = 'absolute';
         applied += 1;
+      } else if (op.op === 'clone') {
+        if (instantiateCloneSpec(op)) {
+          applied += 1;
+        }
       } else if (op.op === 'move') {
         const srcEl = resolveElementByCanvasPath(op.targetKey);
         const newParentEl = op.parentKey === '__canvas__' ? canvas : resolveElementByCanvasPath(op.parentKey);
@@ -4142,20 +4423,30 @@
         if (!srcEl || !newParentEl || srcEl === newParentEl || srcEl.contains(newParentEl) || isTextLeafEntity(newParentEl)) {
           continue;
         }
+        const oldParent = srcEl.parentElement;
+        const oldParentIsLayout = isCssLayoutContainer(oldParent);
+        const newParentIsLayout = isCssLayoutContainer(newParentEl);
+        const changedParent = oldParent !== newParentEl;
         performDomMove(srcEl, newParentEl, op.position || 'inside', refEl);
-        if (isCssLayoutContainer(newParentEl)) {
-          srcEl.style.position = 'relative';
-          srcEl.style.left = '';
-          srcEl.style.top = '';
-          srcEl.style.right = '';
-          srcEl.style.bottom = '';
-        } else {
-          srcEl.style.position = 'absolute';
+        if (changedParent || oldParentIsLayout || newParentIsLayout) {
+          snapshotWidgetOriginals(srcEl);
+          if (newParentIsLayout) {
+            srcEl.style.position = 'relative';
+            srcEl.style.left = '';
+            srcEl.style.top = '';
+            srcEl.style.right = '';
+            srcEl.style.bottom = '';
+          } else {
+            srcEl.style.position = 'absolute';
+          }
         }
         applied += 1;
       } else if (op.op === 'delete') {
         const targetEl = resolveElementByCanvasPath(op.targetKey);
         if (!targetEl || targetEl === canvas || targetEl.hasAttribute('data-ui-view')) continue;
+        if (targetEl.hasAttribute('data-ui-clone-id') || targetEl.hasAttribute('data-wb-created')) {
+          unregisterCloneTreePaths(targetEl);
+        }
         targetEl.remove();
         applied += 1;
       }
@@ -4219,7 +4510,9 @@
       return Promise.resolve({ ok: false });
     }
     const parentEl = el.parentElement;
-    const siblings = Array.from(parentEl.children).filter(c => !isInternalOverlayElement(c));
+    const siblings = Array.from(parentEl.children).filter(
+      c => !isInternalOverlayElement(c) && (!c.getAttribute || c.getAttribute('data-ui-deleted') !== '1')
+    );
     const curIdx = siblings.indexOf(el);
     if (curIdx < 0 || siblings.length < 2) return Promise.resolve({ ok: false });
 
@@ -4237,7 +4530,7 @@
     return Promise.resolve({ ok: false });
   }
 
-  const EDIT_MAP_KEYS = ['textEdits', 'spriteEdits', 'transformEdits', 'tintEdits', 'labelEdits', 'imageEdits'];
+  const EDIT_MAP_KEYS = ['textEdits', 'spriteEdits', 'transformEdits', 'tintEdits', 'labelEdits', 'imageEdits', 'nameEdits'];
 
   function showWorkbenchToast(message) {
     if (isCleanMode() || !document.body) return;
@@ -4270,6 +4563,7 @@
     if (!cloneRoot || !cloneId) return;
     const baseKey = `clone:${cloneId}`;
     cloneRoot.setAttribute('data-ui-clone-id', cloneId);
+    cloneRoot.setAttribute('data-wb-path', baseKey);
     state.origCanvasPaths.set(cloneRoot, baseKey);
     state.pathToOrigEl.set(baseKey, cloneRoot);
     function walkClone(parent, subPrefix) {
@@ -4277,6 +4571,7 @@
       kids.forEach((child, idx) => {
         const sub = subPrefix ? `${subPrefix}.${idx}` : String(idx);
         const fullKey = `${baseKey}/${sub}`;
+        child.setAttribute('data-wb-path', fullKey);
         state.origCanvasPaths.set(child, fullKey);
         state.pathToOrigEl.set(fullKey, child);
         walkClone(child, sub);
@@ -4289,14 +4584,14 @@
     if (!cloneRoot) return;
     const walkRemove = node => {
       const p = state.origCanvasPaths.get(node);
-      if (p) {
+      if (p && (p.startsWith('clone:') || /^wb_n\d+/.test(p))) {
         state.origCanvasPaths.delete(node);
         if (state.pathToOrigEl.get(p) === node) state.pathToOrigEl.delete(p);
+        state.widgetTransforms.delete(node);
+        state.pendingSavedTransforms.delete(node);
+        state.widgetLabelStates.delete(node);
+        state.widgetImageStates.delete(node);
       }
-      state.widgetTransforms.delete(node);
-      state.pendingSavedTransforms.delete(node);
-      state.widgetLabelStates.delete(node);
-      state.widgetImageStates.delete(node);
       Array.from(node.children).forEach(walkRemove);
     };
     walkRemove(cloneRoot);
@@ -4306,6 +4601,9 @@
     if (!root) return;
     root.removeAttribute('data-ui-deleted');
     root.removeAttribute('data-ui-clone-id');
+    root.removeAttribute('data-wb-path');
+    root.removeAttribute('data-wb-created');
+    root.removeAttribute('data-craftland-id');
     root.classList.remove('px-selected-element', 'is-hovered', 'is-pressed');
     if (root.id) root.removeAttribute('id');
     root.querySelectorAll('.px-tint-overlay, .px-grad-overlay, #__px_transform_gizmo__, #__verify_annotations__').forEach(ov => {
@@ -4314,6 +4612,9 @@
     root.querySelectorAll('*').forEach(node => {
       node.removeAttribute('data-ui-deleted');
       node.removeAttribute('data-ui-clone-id');
+      node.removeAttribute('data-wb-path');
+      node.removeAttribute('data-wb-created');
+      node.removeAttribute('data-craftland-id');
       node.classList.remove('px-selected-element', 'is-hovered', 'is-pressed');
       if (node.id) node.removeAttribute('id');
     });
@@ -4358,10 +4659,33 @@
     const cloneSpecs = Array.isArray(edits.clones) ? edits.clones : [];
     const deletedPaths = Array.isArray(edits.deletedPaths) ? edits.deletedPaths : [];
 
-    let cloneCount = 0;
+    const orderCount = state.orderEditsApplied ? 0 : applySavedOrderEdits(edits.orderEdits || {});
+    if (Object.keys(edits.orderEdits || {}).length > 0) {
+      state.orderEditsApplied = true;
+    }
+
+    // Pass 1 (legacy edits.clones): instantiate clones whose source/parent already exist
+    const instantiatedCloneIds = new Set();
     cloneSpecs.forEach(spec => {
-      if (instantiateCloneSpec(spec)) cloneCount += 1;
+      if (spec && spec.id && instantiateCloneSpec(spec)) {
+        instantiatedCloneIds.add(spec.id);
+      }
     });
+
+    const structureCount = applySavedStructureOps(edits.structureOps || []);
+
+    // Pass 2 (legacy edits.clones): fixed-point loop for clones referencing workbench-created nodes or chained clones
+    let madeProgress = true;
+    while (madeProgress) {
+      madeProgress = false;
+      cloneSpecs.forEach(spec => {
+        if (spec && spec.id && !instantiatedCloneIds.has(spec.id) && instantiateCloneSpec(spec)) {
+          instantiatedCloneIds.add(spec.id);
+          madeProgress = true;
+        }
+      });
+    }
+    const cloneCount = instantiatedCloneIds.size;
 
     let deletedCount = 0;
     deletedPaths.forEach(pathKey => {
@@ -4378,11 +4702,6 @@
     const tintEntries = Object.entries(edits.tintEdits || {});
     const labelEntries = Object.entries(edits.labelEdits || {});
     const imageEntries = Object.entries(edits.imageEdits || {});
-    const orderCount = state.orderEditsApplied ? 0 : applySavedOrderEdits(edits.orderEdits || {});
-    if (Object.keys(edits.orderEdits || {}).length > 0) {
-      state.orderEditsApplied = true;
-    }
-    const structureCount = applySavedStructureOps(edits.structureOps || []);
     const nameCount = applySavedNameEdits(edits.nameEdits || {});
     state.uiEditsAppliedOnce = true;
 
@@ -4405,20 +4724,47 @@
       setTargetElementText(el, txt);
     });
 
-    transformEntries.forEach(([pathKey, savedTf]) => {
-      const el = resolveElementByCanvasPath(pathKey);
-      if (!el || !savedTf || typeof savedTf !== 'object') return;
+    const resolvedTransformPairs = transformEntries
+      .map(([pathKey, savedTf]) => {
+        const el = resolveElementByCanvasPath(pathKey);
+        if (!el || !savedTf || typeof savedTf !== 'object') return null;
+        let depth = 0;
+        let cur = el.parentElement;
+        while (cur) {
+          depth += 1;
+          cur = cur.parentElement;
+        }
+        return { el, savedTf, depth };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.depth - b.depth);
+
+    resolvedTransformPairs.forEach(({ el, savedTf }) => {
+      const aMin =
+        Array.isArray(savedTf.anchorMin) && savedTf.anchorMin.length === 2
+          ? [Number(savedTf.anchorMin[0]) || 0, Number(savedTf.anchorMin[1]) || 0]
+          : [0.5, 0.5];
+      const aMax =
+        Array.isArray(savedTf.anchorMax) && savedTf.anchorMax.length === 2
+          ? [Number(savedTf.anchorMax[0]) || 0, Number(savedTf.anchorMax[1]) || 0]
+          : [0.5, 0.5];
+      const { stretchX, stretchY } = getStretchAxes(aMin, aMax);
+      const hasLeft = savedTf.left !== undefined && Number.isFinite(Number(savedTf.left));
+      const hasRight = savedTf.right !== undefined && Number.isFinite(Number(savedTf.right));
+      const hasTop = savedTf.top !== undefined && Number.isFinite(Number(savedTf.top));
+      const hasBottom = savedTf.bottom !== undefined && Number.isFinite(Number(savedTf.bottom));
+
       const tf = {
         posX: Number.isFinite(Number(savedTf.posX)) ? Number(savedTf.posX) : 0,
         posY: Number.isFinite(Number(savedTf.posY)) ? Number(savedTf.posY) : 0,
-        width: Math.max(1, Number.isFinite(Number(savedTf.width)) ? Number(savedTf.width) : 100),
-        height: Math.max(1, Number.isFinite(Number(savedTf.height)) ? Number(savedTf.height) : 40),
-        anchorMin: Array.isArray(savedTf.anchorMin) && savedTf.anchorMin.length === 2
-          ? [Number(savedTf.anchorMin[0]) || 0, Number(savedTf.anchorMin[1]) || 0]
-          : [0.5, 0.5],
-        anchorMax: Array.isArray(savedTf.anchorMax) && savedTf.anchorMax.length === 2
-          ? [Number(savedTf.anchorMax[0]) || 0, Number(savedTf.anchorMax[1]) || 0]
-          : [0.5, 0.5],
+        left: hasLeft ? Number(savedTf.left) : 0,
+        right: hasRight ? Number(savedTf.right) : 0,
+        top: hasTop ? Number(savedTf.top) : 0,
+        bottom: hasBottom ? Number(savedTf.bottom) : 0,
+        width: Math.max(stretchX ? 0 : 1, Number.isFinite(Number(savedTf.width)) ? Number(savedTf.width) : 100),
+        height: Math.max(stretchY ? 0 : 1, Number.isFinite(Number(savedTf.height)) ? Number(savedTf.height) : 40),
+        anchorMin: aMin,
+        anchorMax: aMax,
         pivot: Array.isArray(savedTf.pivot) && savedTf.pivot.length === 2
           ? [Number(savedTf.pivot[0]), Number(savedTf.pivot[1])]
           : [0.5, 0.5],
@@ -4427,11 +4773,13 @@
         aspectRatio: Number.isFinite(Number(savedTf.aspectRatio)) && Number(savedTf.aspectRatio) > 0
           ? Number(savedTf.aspectRatio)
           : 1,
+        _legacyStretchX: stretchX && !(hasLeft && hasRight),
+        _legacyStretchY: stretchY && !(hasTop && hasBottom),
         dirty: true,
       };
       if (!Number.isFinite(tf.pivot[0])) tf.pivot[0] = 0.5;
       if (!Number.isFinite(tf.pivot[1])) tf.pivot[1] = 0.5;
-      applyWidgetTransformToDom(el, tf, { applyCss: true });
+      applyWidgetTransformToDom(el, tf, { applyCss: true, _skipCascade: true });
     });
 
     tintEntries.forEach(([pathKey, tintCfg]) => {
@@ -4594,8 +4942,11 @@
 
   function restoreOriginalChildrenOrders(root) {
     if (!root) return;
+    if (root.hasAttribute && (root.hasAttribute('data-wb-created') || root.hasAttribute('data-ui-clone-id'))) {
+      return;
+    }
     const origKids = state.origChildrenOrder.get(root);
-    if (origKids && origKids.length > 0) {
+    if (origKids) {
       const overlays = Array.from(root.children).filter(c => isInternalOverlayElement(c));
       origKids.forEach(child => {
         if (child && child !== root && !child.contains(root)) {
@@ -4607,7 +4958,12 @@
       });
     }
     Array.from(root.children).forEach(child => {
-      if (!isInternalOverlayElement(child)) restoreOriginalChildrenOrders(child);
+      if (
+        !isInternalOverlayElement(child) &&
+        !(child.hasAttribute && (child.hasAttribute('data-wb-created') || child.hasAttribute('data-ui-clone-id')))
+      ) {
+        restoreOriginalChildrenOrders(child);
+      }
     });
   }
 
@@ -4628,18 +4984,31 @@
         cloneNode.remove();
       });
 
-      // 2. Un-hide all soft-deleted original widgets
+      // 2. Restore original DOM hierarchy (re-attaching deleted/moved/wrapped originals out of wb_n* containers)
+      restoreOriginalChildrenOrders(canvas);
+
+      // 3. Un-hide all soft-deleted original widgets (after re-attaching detached ancestors/originals)
       canvas.querySelectorAll('[data-ui-deleted="1"]').forEach(el => {
         el.removeAttribute('data-ui-deleted');
       });
 
-      // 3. Restore original DOM hierarchy (re-attaching deleted/moved/wrapped originals)
-      restoreOriginalChildrenOrders(canvas);
-
-      // 4. Remove workbench-created structure nodes and unregister their paths
+      // 4. Remove workbench-created structure nodes and purge all wb_n* / clone:* registrations (including detached ones)
       Array.from(canvas.querySelectorAll('[data-wb-created]')).forEach(createdNode => {
         unregisterCloneTreePaths(createdNode);
         createdNode.remove();
+      });
+      Array.from(state.pathToOrigEl.keys()).forEach(k => {
+        if (k.startsWith('clone:') || /^wb_n\d+/.test(k)) {
+          const staleNode = state.pathToOrigEl.get(k);
+          if (staleNode) {
+            state.origCanvasPaths.delete(staleNode);
+            state.widgetTransforms.delete(staleNode);
+            state.pendingSavedTransforms.delete(staleNode);
+            state.widgetLabelStates.delete(staleNode);
+            state.widgetImageStates.delete(staleNode);
+          }
+          state.pathToOrigEl.delete(k);
+        }
       });
       state.appliedStructureOpsCount = 0;
       state.orderEditsApplied = false;
@@ -4666,9 +5035,15 @@
             el.setAttribute('data-craftland-name', origName);
           }
         }
-        if (state.originalWidgetAttrs.has(el) || state.originalImageStyles.has(el) || state.widgetImageStates.has(el)) {
+        if (state.originalImageStyles.has(el)) {
           const hostBtn = el.closest ? el.closest('button, .px-btn') : null;
           resetSingleElementImage(el, dummyEdits, hostBtn && getButtonSpriteTargetEl(hostBtn) === el ? hostBtn : null);
+        } else {
+          state.widgetImageStates.delete(el);
+          if (state.originalWidgetAttrs.has(el)) {
+            resetSingleElementSpriteAttrs(el, dummyEdits);
+            applyTintToElement(el, el.getAttribute('data-slice-id'));
+          }
         }
         if (state.originalWidgetAttrs.has(el) || state.widgetTransforms.has(el) || state.pendingSavedTransforms.has(el)) {
           resetSingleElementTransform(el, dummyEdits);
@@ -4681,8 +5056,10 @@
       // 6. Save and re-apply target snapshot
       saveUiEdits(deepCloneJson(targetEdits));
       applySavedUiEdits();
+      hydrateSprites(document);
+      flushPendingTransforms();
 
-      // 6. Restore selection cleanly
+      // 7. Restore selection cleanly
       let nextSel = preferredSelectedPath ? resolveElementByCanvasPath(preferredSelectedPath) : null;
       if (!nextSel || !canvas.contains(nextSel) || nextSel.getAttribute('data-ui-deleted') === '1') {
         nextSel =
@@ -4695,7 +5072,10 @@
       }
       state.selectedEl = nextSel;
       if (nextSel) {
+        state.inspectorMode = 'widget';
         nextSel.classList.add('px-selected-element');
+      } else {
+        state.selectedGizmoGeom = null;
       }
 
       renderManifestTable();
@@ -4703,6 +5083,8 @@
       renderHierarchyTree();
       renderInspector();
       renderTransformGizmo();
+      renderHoverHighlight();
+      updateHudBudgetBadge();
       persistUiEditsToDisk();
     } finally {
       state.history.isRestoring = false;
@@ -4743,40 +5125,87 @@
     const canvas = document.getElementById('game-canvas');
     if (!canvas || !el || el === canvas || !canvas.contains(el)) return false;
     if (isInternalOverlayElement(el)) return false;
-    if (el.hasAttribute('data-ui-view')) return false;
+    if (el.hasAttribute('data-ui-view') || el.classList.contains('hud-base-layer')) return false;
     if (el.getAttribute('data-ui-deleted') === '1') return false;
     return true;
+  }
+
+  function collectAllCloneSpecs(edits) {
+    const list = [];
+    if (edits && Array.isArray(edits.clones)) {
+      edits.clones.forEach(c => {
+        if (c && c.id) list.push(c);
+      });
+    }
+    if (edits && Array.isArray(edits.structureOps)) {
+      edits.structureOps.forEach(op => {
+        if (op && op.op === 'clone' && op.id) list.push(op);
+      });
+    }
+    return list;
   }
 
   function resolveRootSourcePath(pathKey, clonesList) {
     let cur = String(pathKey || '');
     const visited = new Set();
-    while (cur.startsWith('clone:') && !cur.includes('/') && !visited.has(cur)) {
+    while (cur.startsWith('clone:') && !visited.has(cur)) {
       visited.add(cur);
-      const cid = cur.slice('clone:'.length);
+      const slashIdx = cur.indexOf('/');
+      const cid = slashIdx >= 0 ? cur.slice('clone:'.length, slashIdx) : cur.slice('clone:'.length);
+      const sub = slashIdx >= 0 ? cur.slice(slashIdx + 1) : '';
       const spec = (clonesList || []).find(c => c && c.id === cid);
       if (!spec || !spec.sourcePath) break;
-      cur = spec.sourcePath;
+      if (!sub) {
+        cur = spec.sourcePath;
+      } else if (spec.sourcePath.startsWith('clone:')) {
+        cur = spec.sourcePath.includes('/') ? `${spec.sourcePath}.${sub}` : `${spec.sourcePath}/${sub}`;
+      } else {
+        cur = `${spec.sourcePath}.${sub}`;
+      }
     }
     return cur;
   }
 
-  function extractSubtreeEdits(edits, rootPath) {
+  function extractSubtreeEdits(edits, rootPath, rootEl = null) {
     const extracted = {};
     const dotPrefix = `${rootPath}.`;
     const slashPrefix = `${rootPath}/`;
+    const domRelByActualPath = new Map();
+    if (rootEl) {
+      const rootActual = getElementCanvasPath(rootEl);
+      if (rootActual) domRelByActualPath.set(rootActual, '');
+      (function walkRel(parent, subPrefix) {
+        const kids = Array.from(parent.children).filter(c => !isInternalOverlayElement(c));
+        kids.forEach((child, idx) => {
+          const sub = subPrefix ? `${subPrefix}.${idx}` : String(idx);
+          const actual = getElementCanvasPath(child);
+          if (actual) domRelByActualPath.set(actual, sub);
+          walkRel(child, sub);
+        });
+      })(rootEl, '');
+    }
     EDIT_MAP_KEYS.forEach(mapKey => {
       const srcMap = edits[mapKey] || {};
       const bucket = {};
-      Object.entries(srcMap).forEach(([k, v]) => {
-        if (k === rootPath) {
-          bucket[''] = deepCloneJson(v);
-        } else if (k.startsWith(slashPrefix)) {
-          bucket[k.slice(slashPrefix.length)] = deepCloneJson(v);
-        } else if (k.startsWith(dotPrefix)) {
-          bucket[k.slice(dotPrefix.length)] = deepCloneJson(v);
-        }
-      });
+      if (domRelByActualPath.size > 0) {
+        domRelByActualPath.forEach((relKey, actualKey) => {
+          if (Object.prototype.hasOwnProperty.call(srcMap, actualKey)) {
+            bucket[relKey] = deepCloneJson(srcMap[actualKey]);
+          }
+        });
+      } else {
+        Object.entries(srcMap).forEach(([k, v]) => {
+          if (k === rootPath && !Object.prototype.hasOwnProperty.call(bucket, '')) {
+            bucket[''] = deepCloneJson(v);
+          } else if (k.startsWith(slashPrefix)) {
+            const rk = k.slice(slashPrefix.length);
+            if (!Object.prototype.hasOwnProperty.call(bucket, rk)) bucket[rk] = deepCloneJson(v);
+          } else if (k.startsWith(dotPrefix)) {
+            const rk = k.slice(dotPrefix.length);
+            if (!Object.prototype.hasOwnProperty.call(bucket, rk)) bucket[rk] = deepCloneJson(v);
+          }
+        });
+      }
       if (Object.keys(bucket).length > 0) {
         extracted[mapKey] = bucket;
       }
@@ -4798,8 +5227,9 @@
     if (!parentPath) return false;
 
     const edits = loadUiEdits();
-    const rootSourcePath = resolveRootSourcePath(sourcePath, edits.clones);
-    const copiedEdits = extractSubtreeEdits(edits, sourcePath);
+    const allClones = collectAllCloneSpecs(edits);
+    const rootSourcePath = resolveRootSourcePath(sourcePath, allClones);
+    const copiedEdits = extractSubtreeEdits(edits, sourcePath, el);
     const cs = global.getComputedStyle ? global.getComputedStyle(el) : null;
     const isAbs = Boolean(
       (edits.transformEdits && edits.transformEdits[sourcePath]) ||
@@ -4823,8 +5253,19 @@
     return true;
   }
 
-  function generateNextCloneId(existingClones) {
-    const used = new Set((existingClones || []).map(c => c && c.id));
+  function generateNextCloneId(existingClones, structureOps = []) {
+    const used = new Set();
+    (existingClones || []).forEach(c => {
+      if (c && c.id) used.add(c.id);
+    });
+    (structureOps || []).forEach(op => {
+      if (op && op.op === 'clone' && op.id) used.add(op.id);
+    });
+    state.pathToOrigEl.forEach((_el, k) => {
+      if (k.startsWith('clone:') && !k.includes('/')) {
+        used.add(k.slice('clone:'.length));
+      }
+    });
     let id = '';
     do {
       state.cloneCounter += 1;
@@ -4841,10 +5282,12 @@
       return null;
     }
     const edits = loadUiEdits();
-    const sourcePathForClone = resolveElementByCanvasPath(clip.rootSourcePath)
-      ? clip.rootSourcePath
-      : clip.sourcePath;
-    if (!resolveElementByCanvasPath(sourcePathForClone)) {
+    const sourcePathForClone = resolveElementByCanvasPath(clip.sourcePath)
+      ? clip.sourcePath
+      : resolveElementByCanvasPath(clip.rootSourcePath)
+        ? clip.rootSourcePath
+        : '';
+    if (!sourcePathForClone) {
       showWorkbenchToast('Copied widget source no longer exists');
       return null;
     }
@@ -4870,17 +5313,19 @@
       return null;
     }
 
-    const cloneId = generateNextCloneId(edits.clones);
+    const cloneId = generateNextCloneId(edits.clones, edits.structureOps);
     const clonePath = `clone:${cloneId}`;
     clip.pasteCount += 1;
 
-    const spec = {
+    const cloneOp = {
+      op: 'clone',
       id: cloneId,
       sourcePath: sourcePathForClone,
       parentPath: targetParentPath,
       ...(insertAfterPath ? { insertAfterPath } : {}),
     };
-    edits.clones.push(spec);
+    edits.structureOps = edits.structureOps || [];
+    edits.structureOps.push(cloneOp);
 
     // Copy any captured edits onto the new clone & its descendants
     EDIT_MAP_KEYS.forEach(mapKey => {
@@ -4896,20 +5341,20 @@
     if (clip.isAbs && clip.baseTf) {
       const offset = 20 * clip.pasteCount;
       const pastedTf = deepCloneJson(clip.baseTf);
-      pastedTf.posX = roundTfNum((Number(pastedTf.posX) || 0) + offset, 1);
-      pastedTf.posY = roundTfNum((Number(pastedTf.posY) || 0) + offset, 1);
-      edits.transformEdits[clonePath] = {
-        posX: pastedTf.posX,
-        posY: pastedTf.posY,
-        width: roundTfNum(Math.max(1, Number(pastedTf.width) || 100), 1),
-        height: roundTfNum(Math.max(1, Number(pastedTf.height) || 40), 1),
-        anchorMin: Array.isArray(pastedTf.anchorMin) ? pastedTf.anchorMin.map(v => roundTfNum(v, 3)) : [0.5, 0.5],
-        anchorMax: Array.isArray(pastedTf.anchorMax) ? pastedTf.anchorMax.map(v => roundTfNum(v, 3)) : [0.5, 0.5],
-        pivot: Array.isArray(pastedTf.pivot) ? pastedTf.pivot.map(v => roundTfNum(v, 3)) : [0.5, 0.5],
-        rotate: roundTfNum(Number(pastedTf.rotate) || 0, 1),
-        lockAspect: Boolean(pastedTf.lockAspect),
-        aspectRatio: roundTfNum(Math.max(0.0001, Number(pastedTf.aspectRatio) || 1), 4),
-      };
+      const { stretchX, stretchY } = getStretchAxes(pastedTf.anchorMin, pastedTf.anchorMax);
+      if (stretchX) {
+        pastedTf.left = roundTfNum((Number(pastedTf.left) || 0) + offset, 1);
+        pastedTf.right = roundTfNum((Number(pastedTf.right) || 0) - offset, 1);
+      } else {
+        pastedTf.posX = roundTfNum((Number(pastedTf.posX) || 0) + offset, 1);
+      }
+      if (stretchY) {
+        pastedTf.top = roundTfNum((Number(pastedTf.top) || 0) - offset, 1);
+        pastedTf.bottom = roundTfNum((Number(pastedTf.bottom) || 0) + offset, 1);
+      } else {
+        pastedTf.posY = roundTfNum((Number(pastedTf.posY) || 0) + offset, 1);
+      }
+      edits.transformEdits[clonePath] = serializeTransformEdit(pastedTf);
     }
 
     saveUiEdits(edits);
@@ -4925,6 +5370,7 @@
     }
     renderManifestTable();
     renderResourcesDockGrid();
+    updateHudBudgetBadge();
     persistUiEditsToDisk();
     showWorkbenchToast(`Pasted "${clip.label}"`);
     return pastedEl;
@@ -4943,7 +5389,43 @@
     if (el.hasAttribute('data-ui-clone-id')) {
       const cloneId = el.getAttribute('data-ui-clone-id');
       const prefix = `clone:${cloneId}`;
-      edits.clones = (edits.clones || []).filter(c => c && c.id !== cloneId);
+      const isStructureOpClone = (edits.structureOps || []).some(op => op && op.op === 'clone' && op.id === cloneId);
+      if (isStructureOpClone) {
+        edits.structureOps = edits.structureOps || [];
+        edits.structureOps.push({ op: 'delete', targetKey: prefix });
+        state.appliedStructureOpsCount = edits.structureOps.length;
+      } else {
+        const allClones = collectAllCloneSpecs(edits);
+        const isDeletedCloneRef = p => p === prefix || String(p || '').startsWith(`${prefix}/`);
+        edits.clones = (edits.clones || [])
+          .filter(c => c && c.id !== cloneId && !isDeletedCloneRef(c.parentPath))
+          .map(c => {
+            if (isDeletedCloneRef(c.sourcePath)) {
+              const rebased = resolveRootSourcePath(c.sourcePath, allClones);
+              return Object.assign({}, c, { sourcePath: rebased });
+            }
+            return c;
+          });
+        if (Array.isArray(edits.structureOps) && edits.structureOps.length > 0) {
+          edits.structureOps = edits.structureOps
+            .filter(op => {
+              if (!op || typeof op !== 'object') return false;
+              if (op.op === 'clone' && isDeletedCloneRef(op.parentPath)) return false;
+              if ((op.op === 'create' || op.op === 'move') && isDeletedCloneRef(op.parentKey)) return false;
+              if ((op.op === 'move' || op.op === 'wrap' || op.op === 'delete') && isDeletedCloneRef(op.targetKey)) {
+                return false;
+              }
+              return true;
+            })
+            .map(op => {
+              if (op.op === 'clone' && isDeletedCloneRef(op.sourcePath)) {
+                return Object.assign({}, op, { sourcePath: resolveRootSourcePath(op.sourcePath, allClones) });
+              }
+              return op;
+            });
+          state.appliedStructureOpsCount = Math.min(state.appliedStructureOpsCount, edits.structureOps.length);
+        }
+      }
       EDIT_MAP_KEYS.forEach(mapKey => {
         Object.keys(edits[mapKey] || {}).forEach(k => {
           if (k === prefix || k.startsWith(`${prefix}/`)) {
@@ -4964,6 +5446,10 @@
     if (state.selectedEl && (state.selectedEl === el || el.contains(state.selectedEl))) {
       state.selectedEl.classList.remove('px-selected-element');
       state.selectedEl = null;
+      state.selectedGizmoGeom = null;
+    }
+    if (state.hoveredEl && (state.hoveredEl === el || el.contains(state.hoveredEl))) {
+      clearHoverHighlight();
     }
 
     saveUiEdits(edits);
@@ -4972,6 +5458,7 @@
     renderHierarchyTree();
     renderInspector();
     renderTransformGizmo();
+    updateHudBudgetBadge();
     persistUiEditsToDisk();
     if (!options.silentToast) {
       showWorkbenchToast(`Deleted "${label}"`);
@@ -5710,7 +6197,7 @@
     const slotW = slot ? slot.clientWidth : 0;
     const slotH = slot ? slot.clientHeight : 0;
 
-    if (forceFit || cam.autoFit || cam.lastSlotW <= 0 || cam.lastSlotH <= 0 || slotW <= 0 || slotH <= 0) {
+    if (forceFit === true || cam.autoFit || cam.lastSlotW <= 0 || cam.lastSlotH <= 0 || slotW <= 0 || slotH <= 0) {
       return fitCanvasToViewport();
     }
 
@@ -5798,7 +6285,21 @@
 
     updateCanvasFitZoom(true);
     updateSafeZonesGeometry();
-    if (typeof renderTransformGizmo === 'function') renderTransformGizmo();
+    // Re-apply anchored widget transforms in top-down DOM order so DOM matches new canvas dimensions & gizmo
+    if (canvas) {
+      canvas.querySelectorAll('*').forEach(el => {
+        const tf = state.widgetTransforms.get(el);
+        if (tf && tf.dirty) {
+          applyWidgetTransformToDom(el, tf, { applyCss: true, _skipCascade: true });
+        }
+      });
+    }
+    if (state.selectedEl && state.inspectorMode === 'widget') {
+      const selTf = getWidgetTransformState(state.selectedEl);
+      if (selTf) syncTransformInspectorWidgets(state.selectedEl, selTf);
+    } else if (typeof renderTransformGizmo === 'function') {
+      renderTransformGizmo();
+    }
     updateHudBudgetBadge();
     return preset;
   }
@@ -6718,7 +7219,11 @@
       } else if (action === 'rename') {
         startInlineTreeRename(targetEl);
       } else if (action === 'delete') {
-        deleteEntity(targetEl);
+        if (targetEl.hasAttribute('data-ui-clone-id')) {
+          deleteWidgetElement(targetEl);
+        } else {
+          deleteEntity(targetEl);
+        }
       }
     });
 
@@ -7325,7 +7830,6 @@
       }
     }
 
-    global.addEventListener('resize', updateCanvasFitZoom);
     updateCanvasFitZoom();
   }
 
@@ -7412,6 +7916,9 @@
         let hasInspectedKids = false;
         (function probe(n) {
           for (const c of Array.from(n.children)) {
+            if (c.getAttribute && c.getAttribute('data-ui-deleted') === '1') {
+              continue;
+            }
             if (isTreeElement(c)) {
               hasInspectedKids = true;
               return;
@@ -7543,10 +8050,13 @@
     const minW = Math.round(b.l + b.r);
     const minH = Math.round(b.t + b.b);
     if (minW <= 0 && minH <= 0) return null;
+    const zoom = getCanvasZoomFactor() || 1;
     const rect = el.getBoundingClientRect();
-    const w = Math.round(rect.width);
-    const h = Math.round(rect.height);
-    if (rect.width + 0.5 < minW || rect.height + 0.5 < minH) {
+    const unscaledW = rect.width / zoom;
+    const unscaledH = rect.height / zoom;
+    const w = Math.round(unscaledW);
+    const h = Math.round(unscaledH);
+    if (unscaledW + 0.5 < minW || unscaledH + 0.5 < minH) {
       return { w, h, minW, minH, t: Math.round(b.t), r: Math.round(b.r), b: Math.round(b.b), l: Math.round(b.l) };
     }
     return null;
@@ -7555,27 +8065,29 @@
   function findBorderOverlapChildren(el) {
     const borders = getEffective9SliceBorders(el);
     if (!borders.active) return [];
+    const zoom = getCanvasZoomFactor() || 1;
     const rect = el.getBoundingClientRect();
-    const innerLeft = rect.left + borders.l;
-    const innerTop = rect.top + borders.t;
-    const innerRight = rect.right - borders.r;
-    const innerBottom = rect.bottom - borders.b;
+    const innerLeft = rect.left / zoom + borders.l;
+    const innerTop = rect.top / zoom + borders.t;
+    const innerRight = rect.right / zoom - borders.r;
+    const innerBottom = rect.bottom / zoom - borders.b;
 
     const hits = [];
     for (const child of Array.from(el.children)) {
       if (isInternalOverlayElement(child)) continue;
+      if (child.getAttribute && child.getAttribute('data-ui-deleted') === '1') continue;
       const cs = getComputedStyle(child);
       if (cs.display === 'none' || cs.visibility === 'hidden') continue;
       if (child.getAttribute('data-overflow-ok') === 'true' || child.getAttribute('data-border-overlap-ok') === 'true') {
         continue;
       }
       const cr = child.getBoundingClientRect();
-      if (cr.width <= 0.5 || cr.height <= 0.5) continue;
+      if (cr.width / zoom <= 0.5 || cr.height / zoom <= 0.5) continue;
       if (
-        cr.left < innerLeft - 2 ||
-        cr.top < innerTop - 2 ||
-        cr.right > innerRight + 2 ||
-        cr.bottom > innerBottom + 2
+        cr.left / zoom < innerLeft - 2 ||
+        cr.top / zoom < innerTop - 2 ||
+        cr.right / zoom > innerRight + 2 ||
+        cr.bottom / zoom > innerBottom + 2
       ) {
         hits.push(describeTreeLabel(child));
       }
@@ -7628,17 +8140,20 @@
   function updateInspectorGeometryReadout() {
     const el = state.selectedEl;
     if (!el || state.inspectorMode !== 'widget') return;
+    const zoom = getCanvasZoomFactor() || 1;
     const rect = el.getBoundingClientRect();
+    const unscaledW = rect.width / zoom;
+    const unscaledH = rect.height / zoom;
     const sizeNode = document.getElementById('wb-insp-size');
     const innerNode = document.getElementById('wb-insp-inner');
     const warnNode = document.getElementById('wb-insp-border-warn');
     if (sizeNode) {
-      sizeNode.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)} px`;
+      sizeNode.textContent = `${Math.round(unscaledW)} × ${Math.round(unscaledH)} px`;
     }
     if (innerNode) {
       const b = getEffective9SliceBorders(el);
-      const iw = Math.max(0, Math.round(rect.width - b.l - b.r));
-      const ih = Math.max(0, Math.round(rect.height - b.t - b.b));
+      const iw = Math.max(0, Math.round(unscaledW - b.l - b.r));
+      const ih = Math.max(0, Math.round(unscaledH - b.t - b.b));
       innerNode.textContent = `${iw} × ${ih} px`;
     }
     if (warnNode) {
@@ -7805,7 +8320,10 @@
 
     const role = describeTreeLabel(el);
     const selectorText = describeElementSelector(el);
+    const zoom = getCanvasZoomFactor() || 1;
     const rect = el.getBoundingClientRect();
+    const unscaledW = rect.width / zoom;
+    const unscaledH = rect.height / zoom;
     const cs = getComputedStyle(el);
     const pixelScale = getComputedStyle(document.documentElement).getPropertyValue('--pixel-scale').trim() || '3';
 
@@ -7839,8 +8357,8 @@
 
     const effBorders = getEffective9SliceBorders(el);
     const is9SliceEl = effBorders.active;
-    const innerW = Math.max(0, Math.round(rect.width - effBorders.l - effBorders.r));
-    const innerH = Math.max(0, Math.round(rect.height - effBorders.t - effBorders.b));
+    const innerW = Math.max(0, Math.round(unscaledW - effBorders.l - effBorders.r));
+    const innerH = Math.max(0, Math.round(unscaledH - effBorders.t - effBorders.b));
     const borderWarnHtml = buildInspectorBorderWarnHtml(el);
     const targetView = el.getAttribute('data-ui-state-trigger');
     const gotoBtnHtml = targetView
@@ -7860,7 +8378,7 @@
         <div class="wb-insp-kv">
           <span class="wb-insp-k">Role</span><span class="wb-insp-v">${escapeHtml(role)}</span>
           <span class="wb-insp-k">Node</span><span class="wb-insp-v">${escapeHtml(selectorText)}</span>
-          <span class="wb-insp-k">Rendered</span><span id="wb-insp-size" class="wb-insp-v">${Math.round(rect.width)} × ${Math.round(rect.height)} px</span>
+          <span class="wb-insp-k">Rendered</span><span id="wb-insp-size" class="wb-insp-v">${Math.round(unscaledW)} × ${Math.round(unscaledH)} px</span>
           ${is9SliceEl ? `<span class="wb-insp-k">Safe Interior</span><span id="wb-insp-inner" class="wb-insp-v">${innerW} × ${innerH} px</span>` : ''}
           <span class="wb-insp-k">Pixel Scale</span><span class="wb-insp-v">${escapeHtml(pixelScale)}x</span>
         </div>
@@ -7953,6 +8471,31 @@
   }
 
   function selectElement(el) {
+    if (el === null) {
+      if (state.selectedEl) {
+        state.selectedEl.classList.remove('px-selected-element');
+      }
+      state.selectedEl = null;
+      state.selectedGizmoGeom = null;
+      state.inspectorMode = 'widget';
+      state.anchorPresetOpen = false;
+      state.transformMenuOpen = false;
+      state.labelMenuOpen = false;
+      state.imageMenuOpen = false;
+      state.buttonMenuOpen = false;
+      state.showHoverSpriteSlot = false;
+      document.querySelectorAll('#wb-resources-grid .wb-res-card.is-selected').forEach(card => {
+        card.classList.remove('is-selected');
+      });
+      document.querySelectorAll('#wb-manifest-body tr.is-selected').forEach(row => {
+        row.classList.remove('is-selected');
+      });
+      renderHierarchyTree();
+      renderInspector();
+      renderTransformGizmo();
+      renderHoverHighlight();
+      return;
+    }
     if (!el || !document.body.contains(el) || (el.getAttribute && el.getAttribute('data-ui-deleted') === '1')) return;
 
     if (state.selectedEl && state.selectedEl !== el) {
@@ -8417,8 +8960,11 @@
         if (inspInput) inspInput.value = nextText;
         renderHoverHighlight();
 
-        const saveResultPromise = applyWidgetTextEdit(ownerEl, nextText, Boolean(commit));
-        if (commit && saveResultPromise && typeof saveResultPromise.then === 'function') {
+        if (!commit) {
+          return;
+        }
+        const saveResultPromise = applyWidgetTextEdit(ownerEl, nextText, true);
+        if (saveResultPromise && typeof saveResultPromise.then === 'function') {
           saveResultPromise.then(result => {
             const fb = document.getElementById('wb-text-feedback');
             if (fb) {
@@ -9342,20 +9888,27 @@
             }
           });
         } else if (action === 'copy') {
-          const payload = JSON.stringify(
-            {
-              posX: roundTfNum(tf.posX, 2),
-              posY: roundTfNum(tf.posY, 2),
-              width: Math.max(1, Math.round(tf.width)),
-              height: Math.max(1, Math.round(tf.height)),
-              anchorMin: tf.anchorMin,
-              anchorMax: tf.anchorMax,
-              pivot: tf.pivot,
-              rotate: roundTfNum(tf.rotate || 0, 2),
-            },
-            null,
-            2
-          );
+          const { stretchX, stretchY } = getStretchAxes(tf.anchorMin, tf.anchorMax);
+          const payloadObj = {};
+          if (stretchX) {
+            payloadObj.left = roundTfNum(tf.left || 0, 2);
+            payloadObj.right = roundTfNum(tf.right || 0, 2);
+          } else {
+            payloadObj.posX = roundTfNum(tf.posX, 2);
+            payloadObj.width = Math.max(1, Math.round(tf.width));
+          }
+          if (stretchY) {
+            payloadObj.top = roundTfNum(tf.top || 0, 2);
+            payloadObj.bottom = roundTfNum(tf.bottom || 0, 2);
+          } else {
+            payloadObj.posY = roundTfNum(tf.posY, 2);
+            payloadObj.height = Math.max(1, Math.round(tf.height));
+          }
+          payloadObj.anchorMin = tf.anchorMin;
+          payloadObj.anchorMax = tf.anchorMax;
+          payloadObj.pivot = tf.pivot;
+          payloadObj.rotate = roundTfNum(tf.rotate || 0, 2);
+          const payload = JSON.stringify(payloadObj, null, 2);
           if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(payload).catch(() => {});
           }
@@ -9385,23 +9938,41 @@
         const preset = ANCHOR_PRESETS.find(p => p.id === presetId);
         if (preset) {
           const tf = getWidgetTransformState(state.selectedEl);
-          const shouldSnap = Boolean(evt.altKey || evt.shiftKey);
-          if (shouldSnap) {
-            snapWidgetTransformToAnchor(state.selectedEl, tf, preset.aMin, preset.aMax);
+          const setPivot = Boolean(evt.shiftKey);
+          const setPosition = Boolean(evt.altKey);
+          const presetPivot = [
+            roundTfNum((preset.aMin[0] + preset.aMax[0]) / 2, 4),
+            roundTfNum((preset.aMin[1] + preset.aMax[1]) / 2, 4),
+          ];
+          if (setPosition) {
+            snapWidgetTransformToAnchor(state.selectedEl, tf, preset.aMin, preset.aMax, { setPivot });
           } else {
-            recalculatePosForNewAnchor(state.selectedEl, tf, preset.aMin, preset.aMax);
+            recalculatePosForNewAnchor(
+              state.selectedEl,
+              tf,
+              preset.aMin,
+              preset.aMax,
+              setPivot ? presetPivot : null
+            );
             tf.dirty = true;
             applyWidgetTransformToDom(state.selectedEl, tf, { applyCss: false });
           }
           closeTransformPopovers();
           syncTransformInspectorWidgets(state.selectedEl, tf);
+          const modeLabel = setPosition && setPivot
+            ? 'Anchor+Pivot+Snap:'
+            : setPosition
+              ? 'Snapped to'
+              : setPivot
+                ? 'Anchor+Pivot:'
+                : 'Anchor set:';
           saveWidgetTransformEdit(state.selectedEl, tf, true).then(result => {
             const fb = document.getElementById('wb-tf-feedback');
             if (fb) {
               fb.textContent =
                 result.method === 'studio-server'
-                  ? `✓ ${shouldSnap ? 'Snapped to' : 'Anchor set:'} ${preset.vLabel}-${preset.hLabel} & saved!`
-                  : `✓ ${shouldSnap ? 'Snapped to' : 'Anchor set:'} ${preset.vLabel}-${preset.hLabel}`;
+                  ? `✓ ${modeLabel} ${preset.vLabel}-${preset.hLabel} & saved!`
+                  : `✓ ${modeLabel} ${preset.vLabel}-${preset.hLabel}`;
             }
           });
         }
@@ -9411,6 +9982,8 @@
       const tfLockBtn = evt.target.closest('[data-tf-lock-aspect]');
       if (tfLockBtn && state.selectedEl) {
         const tf = getWidgetTransformState(state.selectedEl);
+        const { stretchX, stretchY } = getStretchAxes(tf.anchorMin, tf.anchorMax);
+        if (stretchX || stretchY) return;
         tf.lockAspect = !tf.lockAspect;
         if (tf.lockAspect) {
           tf.aspectRatio = tf.height > 0 ? tf.width / tf.height : 1;
@@ -9463,8 +10036,25 @@
           if (issue) {
             const tf = getWidgetTransformState(el);
             if (tf) {
-              tf.width = Math.max(tf.width, issue.minW);
-              tf.height = Math.max(tf.height, issue.minH);
+              const { stretchX, stretchY } = getStretchAxes(tf.anchorMin, tf.anchorMax);
+              if (stretchX) {
+                const needW = Math.max(0, issue.minW - (tf.width || 0));
+                if (needW > 0) {
+                  tf.left = roundTfNum((tf.left || 0) - needW / 2, 2);
+                  tf.right = roundTfNum((tf.right || 0) - needW / 2, 2);
+                }
+              } else {
+                tf.width = Math.max(tf.width, issue.minW);
+              }
+              if (stretchY) {
+                const needH = Math.max(0, issue.minH - (tf.height || 0));
+                if (needH > 0) {
+                  tf.top = roundTfNum((tf.top || 0) - needH / 2, 2);
+                  tf.bottom = roundTfNum((tf.bottom || 0) - needH / 2, 2);
+                }
+              } else {
+                tf.height = Math.max(tf.height, issue.minH);
+              }
               tf.dirty = true;
               applyWidgetTransformToDom(el, tf, { applyCss: true });
               saveWidgetTransformEdit(el, tf, true);
@@ -9860,6 +10450,14 @@
           return tf.posX || 0;
         case 'posY':
           return tf.posY || 0;
+        case 'left':
+          return Number.isFinite(tf.left) ? tf.left : 0;
+        case 'right':
+          return Number.isFinite(tf.right) ? tf.right : 0;
+        case 'top':
+          return Number.isFinite(tf.top) ? tf.top : 0;
+        case 'bottom':
+          return Number.isFinite(tf.bottom) ? tf.bottom : 0;
         case 'width':
           return tf.width || 1;
         case 'height':
@@ -9904,6 +10502,8 @@
     function applyTransformFieldEdit(el, tf, field, val) {
       if (!el || !tf || !Number.isFinite(val)) return;
       let applyCss = true;
+      const { stretchX, stretchY } = getStretchAxes(tf.anchorMin, tf.anchorMax);
+      const canLockAspect = !stretchX && !stretchY;
       switch (field) {
         case 'posX':
           tf.posX = roundTfNum(val, 2);
@@ -9911,10 +10511,26 @@
         case 'posY':
           tf.posY = roundTfNum(val, 2);
           break;
+        case 'left':
+          tf.left = roundTfNum(val, 2);
+          tf._legacyStretchX = false;
+          break;
+        case 'right':
+          tf.right = roundTfNum(val, 2);
+          tf._legacyStretchX = false;
+          break;
+        case 'top':
+          tf.top = roundTfNum(val, 2);
+          tf._legacyStretchY = false;
+          break;
+        case 'bottom':
+          tf.bottom = roundTfNum(val, 2);
+          tf._legacyStretchY = false;
+          break;
         case 'width': {
           const nextW = Math.max(1, Math.round(val));
           tf.width = nextW;
-          if (tf.lockAspect && tf.aspectRatio > 0) {
+          if (canLockAspect && tf.lockAspect && tf.aspectRatio > 0) {
             tf.height = Math.max(1, Math.round(nextW / tf.aspectRatio));
           } else {
             tf.aspectRatio = tf.height > 0 ? tf.width / tf.height : 1;
@@ -9924,7 +10540,7 @@
         case 'height': {
           const nextH = Math.max(1, Math.round(val));
           tf.height = nextH;
-          if (tf.lockAspect && tf.aspectRatio > 0) {
+          if (canLockAspect && tf.lockAspect && tf.aspectRatio > 0) {
             tf.width = Math.max(1, Math.round(nextH * tf.aspectRatio));
           } else {
             tf.aspectRatio = tf.height > 0 ? tf.width / tf.height : 1;
@@ -10101,7 +10717,7 @@
           state.renamingEl
       );
       const modalOpen = Boolean(
-        document.querySelector('#wb-sprite-picker-modal.is-open, #wb-export-modal.is-open')
+        document.querySelector('#wb-sprite-picker-modal.is-open, #wb-export-ui-modal:not([hidden])')
       );
       const modKey = evt.ctrlKey || evt.metaKey;
       const lowerKey = String(evt.key || '').toLowerCase();
@@ -10119,7 +10735,7 @@
         }
         if (lowerKey === 'c' && !evt.shiftKey) {
           const selText = global.getSelection ? String(global.getSelection() || '').trim() : '';
-          if (!selText && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
+          if (!selText && state.inspectorMode === 'widget' && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
             evt.preventDefault();
             copySelectedWidget();
             return;
@@ -10134,7 +10750,7 @@
         }
         if (lowerKey === 'x' && !evt.shiftKey) {
           const selText = global.getSelection ? String(global.getSelection() || '').trim() : '';
-          if (!selText && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
+          if (!selText && state.inspectorMode === 'widget' && state.selectedEl && canEditWidgetElement(state.selectedEl)) {
             evt.preventDefault();
             cutSelectedWidget();
             return;
@@ -10146,6 +10762,10 @@
         const modal = document.getElementById('wb-sprite-picker-modal');
         if (modal && modal.classList.contains('is-open')) {
           closeSpritePicker();
+        }
+        const exportModal = document.getElementById('wb-export-ui-modal');
+        if (exportModal && !exportModal.hidden) {
+          exportModal.hidden = true;
         }
         closeEntityContextMenu();
         closeTransformPopovers();
@@ -10192,6 +10812,7 @@
         (evt.key === 'Delete' || evt.key === 'Backspace') &&
         isEditMode() &&
         !isCleanMode() &&
+        state.inspectorMode === 'widget' &&
         state.selectedEl &&
         !isTyping &&
         !modalOpen
@@ -10382,11 +11003,8 @@
         const tf = getWidgetTransformState(state.selectedEl);
         const startVal = getTransformFieldNumericValue(tf, field);
         evt.preventDefault();
-        suppressNextScrubClick = true;
         state.hoverSuppressed = true;
         clearHoverHighlight();
-        document.body.classList.add('is-tf-scrubbing');
-        if (scrubWrap) scrubWrap.classList.add('is-scrubbing');
         tfScrub = {
           field,
           inp,
@@ -10395,7 +11013,7 @@
           startClientX: evt.clientX,
           lastClientX: evt.clientX,
           accumVal: startVal,
-          started: true,
+          started: false,
         };
         return;
       }
@@ -10410,6 +11028,13 @@
         state.hoverSuppressed = true;
         clearHoverHighlight();
         const tf = getWidgetTransformState(state.selectedEl);
+        const parent = getTransformParent(state.selectedEl);
+        const pRect = parent ? parent.getBoundingClientRect() : null;
+        const zoom = getCanvasZoomFactor();
+        const parentW = pRect && pRect.width > 0 ? pRect.width / zoom : 1280;
+        const parentH = pRect && pRect.height > 0 ? pRect.height / zoom : 720;
+        const geom = resolveTransformGeometry(tf, parentW, parentH);
+        const canLockAspect = !geom.stretchX && !geom.stretchY;
         tfDrag = {
           kind: 'resize',
           handle: resizeHandle.getAttribute('data-tf-handle') || 'se',
@@ -10417,15 +11042,27 @@
           started: true,
           startClientX: evt.clientX,
           startClientY: evt.clientY,
-          zoom: getCanvasZoomFactor(),
+          zoom,
+          parentW,
+          parentH,
           startPosX: tf.posX,
           startPosY: tf.posY,
-          startWidth: tf.width,
-          startHeight: tf.height,
+          startLeft: geom.left,
+          startRight: geom.right,
+          startTop: geom.top,
+          startBottom: geom.bottom,
+          startCssLeft: geom.cssLeft,
+          startCssTop: geom.cssTop,
+          startWidth: Math.max(1, Math.round(geom.width)),
+          startHeight: Math.max(1, Math.round(geom.height)),
+          anchorMin: [...(tf.anchorMin || [0.5, 0.5])],
+          anchorMax: [...(tf.anchorMax || [0.5, 0.5])],
+          stretchX: geom.stretchX,
+          stretchY: geom.stretchY,
           pivot: [...tf.pivot],
           rotate: tf.rotate || 0,
-          lockAspect: Boolean(tf.lockAspect),
-          aspectRatio: tf.aspectRatio || (tf.height > 0 ? tf.width / tf.height : 1),
+          lockAspect: canLockAspect && Boolean(tf.lockAspect),
+          aspectRatio: tf.aspectRatio || (geom.height > 0 ? geom.width / geom.height : 1),
         };
         return;
       }
@@ -10437,6 +11074,7 @@
         state.hoverSuppressed = true;
         clearHoverHighlight();
         const tf = getWidgetTransformState(state.selectedEl);
+        const { stretchX, stretchY } = getStretchAxes(tf.anchorMin, tf.anchorMax);
         tfDrag = {
           kind: 'move',
           el: state.selectedEl,
@@ -10446,6 +11084,12 @@
           zoom: getCanvasZoomFactor(),
           startPosX: tf.posX,
           startPosY: tf.posY,
+          startLeft: Number.isFinite(tf.left) ? tf.left : 0,
+          startRight: Number.isFinite(tf.right) ? tf.right : 0,
+          startTop: Number.isFinite(tf.top) ? tf.top : 0,
+          startBottom: Number.isFinite(tf.bottom) ? tf.bottom : 0,
+          stretchX,
+          stretchY,
         };
         return;
       }
@@ -10467,6 +11111,7 @@
       if (dragTarget) {
         const tf = getWidgetTransformState(dragTarget);
         if (tf) {
+          const { stretchX, stretchY } = getStretchAxes(tf.anchorMin, tf.anchorMax);
           tfDrag = {
             kind: 'move',
             el: dragTarget,
@@ -10476,6 +11121,12 @@
             zoom: getCanvasZoomFactor(),
             startPosX: tf.posX,
             startPosY: tf.posY,
+            startLeft: Number.isFinite(tf.left) ? tf.left : 0,
+            startRight: Number.isFinite(tf.right) ? tf.right : 0,
+            startTop: Number.isFinite(tf.top) ? tf.top : 0,
+            startBottom: Number.isFinite(tf.bottom) ? tf.bottom : 0,
+            stretchX,
+            stretchY,
           };
         }
       }
@@ -10589,10 +11240,17 @@
         clearHoverHighlight();
         if (state.selectedEl !== tfDrag.el) {
           selectElement(tfDrag.el);
-          // Re-snapshot initial PosX/PosY in case selection did anything
+          // Re-snapshot initial transform values in case selection did anything
           const curTf = getWidgetTransformState(tfDrag.el);
+          const { stretchX, stretchY } = getStretchAxes(curTf.anchorMin, curTf.anchorMax);
           tfDrag.startPosX = curTf.posX;
           tfDrag.startPosY = curTf.posY;
+          tfDrag.startLeft = Number.isFinite(curTf.left) ? curTf.left : 0;
+          tfDrag.startRight = Number.isFinite(curTf.right) ? curTf.right : 0;
+          tfDrag.startTop = Number.isFinite(curTf.top) ? curTf.top : 0;
+          tfDrag.startBottom = Number.isFinite(curTf.bottom) ? curTf.bottom : 0;
+          tfDrag.stretchX = stretchX;
+          tfDrag.stretchY = stretchY;
         }
       }
 
@@ -10602,8 +11260,20 @@
       const tf = getWidgetTransformState(tfDrag.el);
 
       if (tfDrag.kind === 'move') {
-        tf.posX = Math.round(tfDrag.startPosX + rawDx);
-        tf.posY = Math.round(tfDrag.startPosY - rawDy);
+        if (tfDrag.stretchX) {
+          tf.left = Math.round(tfDrag.startLeft + rawDx);
+          tf.right = Math.round(tfDrag.startRight - rawDx);
+          tf._legacyStretchX = false;
+        } else {
+          tf.posX = Math.round(tfDrag.startPosX + rawDx);
+        }
+        if (tfDrag.stretchY) {
+          tf.top = Math.round(tfDrag.startTop + rawDy);
+          tf.bottom = Math.round(tfDrag.startBottom - rawDy);
+          tf._legacyStretchY = false;
+        } else {
+          tf.posY = Math.round(tfDrag.startPosY - rawDy);
+        }
         tf.dirty = true;
         applyWidgetTransformToDom(tfDrag.el, tf, { applyCss: true });
         syncTransformInspectorWidgets(tfDrag.el, tf);
@@ -10640,7 +11310,7 @@
           } else {
             nextW = Math.max(8, Math.round(nextH * tfDrag.aspectRatio));
           }
-        } else {
+        } else if (!tfDrag.stretchX && !tfDrag.stretchY) {
           tf.aspectRatio = nextH > 0 ? nextW / nextH : 1;
         }
 
@@ -10654,10 +11324,29 @@
         const worldDx = localShiftX * cos - localShiftY * sin;
         const worldDy = localShiftX * sin + localShiftY * cos;
 
-        tf.width = nextW;
-        tf.height = nextH;
-        tf.posX = Math.round(tfDrag.startPosX + worldDx);
-        tf.posY = Math.round(tfDrag.startPosY - worldDy);
+        const [aMinX, aMinY] = tfDrag.anchorMin || [0.5, 0.5];
+        const [aMaxX, aMaxY] = tfDrag.anchorMax || [0.5, 0.5];
+        const startPivotCssX = tfDrag.startCssLeft + pivX * tfDrag.startWidth;
+        const startPivotCssY = tfDrag.startCssTop + (1 - pivY) * tfDrag.startHeight;
+        const newCssLeft = startPivotCssX + worldDx - pivX * nextW;
+        const newCssTop = startPivotCssY + worldDy - (1 - pivY) * nextH;
+
+        if (tfDrag.stretchX) {
+          tf.left = Math.round(newCssLeft - aMinX * tfDrag.parentW);
+          tf.right = Math.round(aMaxX * tfDrag.parentW - (newCssLeft + nextW));
+          tf._legacyStretchX = false;
+        } else {
+          tf.width = nextW;
+          tf.posX = Math.round(tfDrag.startPosX + worldDx);
+        }
+        if (tfDrag.stretchY) {
+          tf.top = Math.round(newCssTop - (1 - aMaxY) * tfDrag.parentH);
+          tf.bottom = Math.round(tfDrag.parentH - (newCssTop + nextH) - aMinY * tfDrag.parentH);
+          tf._legacyStretchY = false;
+        } else {
+          tf.height = nextH;
+          tf.posY = Math.round(tfDrag.startPosY - worldDy);
+        }
         tf.dirty = true;
         applyWidgetTransformToDom(tfDrag.el, tf, { applyCss: true });
         syncTransformInspectorWidgets(tfDrag.el, tf);
@@ -10752,10 +11441,42 @@
       }
     });
 
+    let activeDrag = null;
     global.addEventListener('blur', () => {
       if (canvasPanDrag) {
         canvasPanDrag = null;
         document.body.classList.remove('is-canvas-panning');
+      }
+      if (clScrub) {
+        const endedCl = clScrub;
+        clScrub = null;
+        document.body.classList.remove('is-tf-scrubbing');
+        if (endedCl.scrubWrap) endedCl.scrubWrap.classList.remove('is-scrubbing');
+        const val = endedCl.inp ? parseFloat(endedCl.inp.value) : Math.round(endedCl.accumVal);
+        if (Number.isFinite(val)) {
+          applyLabelFieldEdit(endedCl.field, val, true);
+        }
+      }
+      if (tfScrub) {
+        const endedScrub = tfScrub;
+        tfScrub = null;
+        document.body.classList.remove('is-tf-scrubbing');
+        if (endedScrub.scrubWrap) endedScrub.scrubWrap.classList.remove('is-scrubbing');
+        if (endedScrub.started && endedScrub.el) {
+          const tf = getWidgetTransformState(endedScrub.el);
+          saveWidgetTransformEdit(endedScrub.el, tf, true);
+        }
+      }
+      if (tfDrag) {
+        const ended = tfDrag;
+        tfDrag = null;
+        if (ended.started && ended.el) {
+          const tf = getWidgetTransformState(ended.el);
+          saveWidgetTransformEdit(ended.el, tf, true);
+        }
+      }
+      if (activeDrag) {
+        activeDrag = null;
       }
       if (state.canvasCamera.spacePanning) {
         state.canvasCamera.spacePanning = false;
@@ -10764,12 +11485,13 @@
         syncCanvasHud();
       }
       state.hoverSuppressed = false;
+      suppressNextScrubClick = false;
+      suppressNextCanvasClick = false;
       clearHoverHighlight();
       closeEntityContextMenu();
     });
 
     // Draggable green Unity-style 9-slice lines
-    let activeDrag = null;
     document.addEventListener('mousedown', evt => {
       const line = evt.target.closest && evt.target.closest('.slice9-line[data-slice-edge]');
       if (!line) return;

@@ -454,8 +454,35 @@ def resolve_plan_textures_on_disk(plan: dict[str, Any], project_root: Path) -> l
 
     warnings: list[dict[str, Any]] = list(plan.get("warnings") or [])
 
+    resolved_proj = project_root.resolve()
+
+    def _normalize_extracted_asset_path(raw: str) -> str:
+        val = str(raw or "").replace("\\", "/").strip()
+        if not val:
+            return ""
+        if val.lower().startswith("lib://"):
+            return urllib.parse.unquote(val)
+        if val.lower().startswith(("file://", "http://", "https://")):
+            parsed = urllib.parse.urlsplit(val)
+            decoded = urllib.parse.unquote(parsed.path or "")
+            if val.lower().startswith("file://"):
+                if re.match(r"^/[A-Za-z]:/", decoded):
+                    decoded = decoded[1:]
+                try:
+                    rel = Path(decoded).resolve().relative_to(resolved_proj).as_posix()
+                    return rel
+                except (ValueError, OSError):
+                    pass
+                m_assets = re.search(r"(?:^|/)(assets/.+)$", decoded, flags=re.IGNORECASE)
+                if m_assets:
+                    return m_assets.group(1)
+                return decoded.lstrip("/")
+            return decoded.lstrip("/")
+        decoded_rel = urllib.parse.unquote(val)
+        return re.sub(r"^(\.\./)+", "", decoded_rel).lstrip("/")
+
     def resolve_ref(comp: dict[str, Any], entity_name: str) -> None:
-        raw_path = str(comp.get("assetPath") or "").replace("\\", "/").strip()
+        raw_path = _normalize_extracted_asset_path(str(comp.get("assetPath") or ""))
         raw_slice_id = str(comp.get("sliceId") or "").strip()
         raw_file_id = str(comp.get("fileId") or "").strip()
 
@@ -482,7 +509,7 @@ def resolve_plan_textures_on_disk(plan: dict[str, Any], project_root: Path) -> l
             return
 
         # 2. Exact relative path match under Assets/
-        norm_rel = re.sub(r"^(\.\./)+", "", raw_path)
+        norm_rel = raw_path
         if norm_rel.lower() in by_rel_path:
             hit = by_rel_path[norm_rel.lower()]
             comp["fileId"] = hit["fileId"]

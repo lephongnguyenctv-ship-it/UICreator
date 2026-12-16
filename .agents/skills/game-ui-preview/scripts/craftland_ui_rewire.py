@@ -84,12 +84,9 @@ def is_entity_type_compatible(
         return False
     if expected_eca_type and expected_eca_type in ECA_WIDGET_TYPE_COMPAT:
         allowed = ECA_WIDGET_TYPE_COMPAT[expected_eca_type]
-        if allowed is not None and new_type not in allowed:
-            return False
         if allowed is None:
-            # Generic HudWidget / Entity pointer still prefers same type when old_type is known,
-            # unless the expected type explicitly allows any widget.
             return True
+        return new_type in allowed
     if old_type and old_type != new_type:
         return False
     return True
@@ -840,8 +837,18 @@ def match_bindings_to_plan(
             cid = str(ch.get("childId") or "")
             ckey = str(ch.get("key") or "")
             ov_reg = by_reg_override.get(ckey)
-            if isinstance(ov_reg, dict) and ov_reg.get("action") == "remove":
-                continue
+            if isinstance(ov_reg, dict):
+                if ov_reg.get("action") == "remove":
+                    continue
+                ov_target = None
+                if ov_reg.get("targetPlanId") and str(ov_reg["targetPlanId"]) in by_plan_id:
+                    ov_target = by_plan_id[str(ov_reg["targetPlanId"])]
+                elif ov_reg.get("targetName"):
+                    named = by_name.get(str(ov_reg["targetName"])) or []
+                    if len(named) == 1:
+                        ov_target = named[0]
+                if ov_target is not None:
+                    continue
             if cid in removed_by_mapping:
                 continue
             if not ch.get("childExists", True) and cid not in entities_by_id:
@@ -976,6 +983,28 @@ def match_bindings_to_plan(
                     "affectedScripts": _scripts_for_symbol([ref["componentLabel"]]),
                 }
             )
+
+    # 6. Custom scalar/enum ecaProps on entities
+    for cp in inventory.get("customProps") or []:
+        eid = str(cp["ownerEntityId"])
+        if eid in removed_by_mapping or eid in entity_matches:
+            continue
+        info = unresolved_entities.get(eid, {})
+        unresolved_items.append(
+            {
+                "category": "custom-ecaprops",
+                "oldEntityId": eid,
+                "oldName": cp["ownerName"],
+                "oldEntityType": (entities_by_id.get(eid) or {}).get("entityType"),
+                "componentKey": cp["componentKey"],
+                "componentLabel": cp["componentLabel"],
+                "propKey": cp["propKey"],
+                "propLabel": cp["propLabel"],
+                "reason": info.get("reason", "deleted-or-renamed"),
+                "candidates": info.get("candidates", []),
+                "affectedScripts": _scripts_for_symbol([cp["componentLabel"]]),
+            }
+        )
 
     matched_by_id = sum(1 for m in entity_matches.values() if m["matchMethod"] == "craftland-id")
     matched_by_name = sum(1 for m in entity_matches.values() if m["matchMethod"] == "name-exact")
@@ -1306,6 +1335,18 @@ def replace_and_rewire_ui(
                     "message": f'Failed to attach scripts on "{sa["name"]}": {exc}',
                 }
             )
+            unresolved_items.append(
+                {
+                    "category": "attached-scripts",
+                    "oldEntityId": old_eid,
+                    "newEntityId": new_eid,
+                    "oldName": sa["name"],
+                    "oldEntityType": sa.get("entityType"),
+                    "scripts": sa["scripts"],
+                    "reason": "mcp-rewire-failed",
+                    "message": str(exc),
+                }
+            )
 
     # 3b. componentList
     for ca in inventory["componentAttachments"]:
@@ -1325,6 +1366,18 @@ def replace_and_rewire_ui(
                     "type": "component-rewire-failed",
                     "entity": ca["name"],
                     "message": f'Failed to attach components {ca["components"]} on "{ca["name"]}": {exc}',
+                }
+            )
+            unresolved_items.append(
+                {
+                    "category": "custom-components",
+                    "oldEntityId": old_eid,
+                    "newEntityId": new_eid,
+                    "oldName": ca["name"],
+                    "oldEntityType": ca.get("entityType"),
+                    "components": ca["components"],
+                    "reason": "mcp-rewire-failed",
+                    "message": str(exc),
                 }
             )
 
@@ -1348,15 +1401,29 @@ def replace_and_rewire_ui(
                     "message": f'Failed to rewire clickHandlers on "{bh["name"]}": {exc}',
                 }
             )
+            unresolved_items.append(
+                {
+                    "category": "button-click-handlers",
+                    "oldEntityId": old_eid,
+                    "newEntityId": new_eid,
+                    "oldName": bh["name"],
+                    "oldEntityType": bh.get("entityType"),
+                    "clickHandlers": bh["clickHandlers"],
+                    "reason": "mcp-rewire-failed",
+                    "message": str(exc),
+                }
+            )
 
     # 3d. ecaProps (EntityRefer remapping + custom scalar/enum props)
     desired_ecaprops_by_new_id: dict[str, dict[str, dict[str, Any]]] = {}
     remapped_entity_ref_targets: list[tuple[str, str]] = []
+    entity_ref_counts_by_new_id: dict[str, int] = {}
     for old_eid, old_ent in inventory["entitiesById"].items():
         new_eid = old_to_new_id.get(old_eid)
         if not new_eid or not old_ent.get("ecaProps"):
             continue
         ent_patch: dict[str, dict[str, Any]] = {}
+        ref_cnt = 0
         for comp_k, prop_map in old_ent["ecaProps"].items():
             comp_patch: dict[str, Any] = {}
             for pk, pv in prop_map.items():
@@ -1370,13 +1437,14 @@ def replace_and_rewire_ui(
                             "_tag": {"type": "EntityRefer"},
                         }
                         remapped_entity_ref_targets.append((new_eid, new_target))
-                        rewired_counts["entityRefsRemapped"] += 1
+                        ref_cnt += 1
                 elif pv is not None:
                     comp_patch[pk] = copy.deepcopy(pv)
             if comp_patch:
                 ent_patch[comp_k] = comp_patch
         if ent_patch:
             desired_ecaprops_by_new_id[new_eid] = ent_patch
+            entity_ref_counts_by_new_id[new_eid] = ref_cnt
 
     fallback_ecaprops_by_new_id: dict[str, dict[str, dict[str, Any]]] = {}
     for new_eid, comp_dict in desired_ecaprops_by_new_id.items():
@@ -1392,6 +1460,7 @@ def replace_and_rewire_ui(
                 {"assetId": new_ui_id, "entityIds": new_eid, "properties": flat_props},
             )
             rewired_counts["ecaPropsEntities"] += 1
+            rewired_counts["entityRefsRemapped"] += entity_ref_counts_by_new_id.get(new_eid, 0)
         except Exception:
             fallback_ecaprops_by_new_id[new_eid] = comp_dict
 
@@ -1408,8 +1477,14 @@ def replace_and_rewire_ui(
             )
             if patched_cnt > 0:
                 rewired_counts["ecaPropsEntities"] += len(fallback_ecaprops_by_new_id)
+                for fb_eid in fallback_ecaprops_by_new_id:
+                    rewired_counts["entityRefsRemapped"] += entity_ref_counts_by_new_id.get(fb_eid, 0)
         else:
             # Remote-only fallback: surface unpatched ecaProps in unresolvedItems
+            failed_eids = set(fallback_ecaprops_by_new_id.keys())
+            remapped_entity_ref_targets = [
+                pair for pair in remapped_entity_ref_targets if pair[0] not in failed_eids
+            ]
             for new_eid, comp_dict in fallback_ecaprops_by_new_id.items():
                 for comp_k, prop_map in comp_dict.items():
                     clabel = inventory.get("componentLabels", {}).get(comp_k, comp_k)
@@ -1472,6 +1547,13 @@ def replace_and_rewire_ui(
         migrated_parent_keys.append(pkey)
         rewired_counts["parentRegistrations"] += 1
 
+        plan_ids_by_name: dict[str, list[str]] = {}
+        for pent in plan.get("entities") or []:
+            pname = str(pent.get("name") or "")
+            pid = str(pent.get("id") or "")
+            if pname and pid:
+                plan_ids_by_name.setdefault(pname, []).append(pid)
+
         for ch in reg.get("children") or []:
             if not isinstance(ch, dict):
                 continue
@@ -1480,9 +1562,16 @@ def replace_and_rewire_ui(
             ov_reg = by_reg_override.get(ckey) if isinstance(by_reg_override, dict) else None
             if isinstance(ov_reg, dict) and ov_reg.get("action") == "remove":
                 continue
-            new_cid = old_to_new_id.get(old_cid)
-            if not new_cid and isinstance(ov_reg, dict) and ov_reg.get("targetPlanId"):
-                new_cid = plan_to_new_id.get(str(ov_reg["targetPlanId"]))
+            new_cid = None
+            if isinstance(ov_reg, dict):
+                if ov_reg.get("targetPlanId"):
+                    new_cid = plan_to_new_id.get(str(ov_reg["targetPlanId"]))
+                elif ov_reg.get("targetName"):
+                    named_pids = plan_ids_by_name.get(str(ov_reg["targetName"])) or []
+                    if len(named_pids) == 1:
+                        new_cid = plan_to_new_id.get(named_pids[0])
+            if not new_cid:
+                new_cid = old_to_new_id.get(old_cid)
             if not new_cid:
                 continue
             client.call_tool(
@@ -1597,7 +1686,22 @@ def rollback_ui_replacement(
         raise FileNotFoundError(f"Rollback manifest not found: {resolved_manifest}")
     manifest = json.loads(resolved_manifest.read_text(encoding="utf-8"))
 
-    resolved_proj = (project_root or resolved_manifest.parents[2]).resolve()
+    if project_root is not None:
+        resolved_proj = project_root.resolve()
+    else:
+        detected_proj: Path | None = None
+        for anc in resolved_manifest.parents:
+            if (anc / "main.gproj").is_file() or (anc / "Assets").is_dir():
+                detected_proj = anc
+                break
+        resolved_proj = (detected_proj or resolved_manifest.parents[2]).resolve()
+
+    def _resolve_backup_path(raw_p: str) -> Path:
+        p_obj = Path(raw_p)
+        if p_obj.is_absolute():
+            return p_obj.resolve()
+        return (resolved_proj / _normalize_rel_path(raw_p)).resolve()
+
     orig_rel = _normalize_rel_path(str(manifest["originalUiPath"]))
     orig_asset_id = str(manifest["originalAssetId"])
     backup_ui_rel = manifest.get("backupUiPath")
@@ -1606,7 +1710,7 @@ def rollback_ui_replacement(
 
     if is_local and backup_ui_rel:
         orig_ui_abs = (resolved_proj / orig_rel).resolve()
-        backup_ui_abs = (resolved_proj / _normalize_rel_path(backup_ui_rel)).resolve()
+        backup_ui_abs = _resolve_backup_path(str(backup_ui_rel))
         if not backup_ui_abs.is_file():
             raise FileNotFoundError(f"Backup .ui file missing: {backup_ui_abs}")
 
@@ -1621,7 +1725,7 @@ def rollback_ui_replacement(
 
         shutil.move(str(backup_ui_abs), str(orig_ui_abs))
         if backup_meta_rel:
-            backup_meta_abs = (resolved_proj / _normalize_rel_path(backup_meta_rel)).resolve()
+            backup_meta_abs = _resolve_backup_path(str(backup_meta_rel))
             if backup_meta_abs.is_file():
                 shutil.move(str(backup_meta_abs), str(orig_meta_abs))
 

@@ -519,6 +519,56 @@ class ImportCraftlandUiTests(unittest.TestCase):
             self.assertIn("opacity: 0.5", html_doc)
             self.assertIn('data-tint="#5A3A22"', html_doc)
 
+    def test_register_png_inside_catalog_and_batch_duplicate_slugs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cat_dir = root / "previews" / "_catalog"
+            ws_icon = cat_dir / "imported" / "workshop" / "SampleIcon.png"
+            ws_icon.parent.mkdir(parents=True)
+            Image.new("RGBA", (32, 32), (255, 0, 0, 255)).save(ws_icon)
+
+            resolver = imp.CraftlandTextureResolver(catalog_dir=cat_dir, workspace_root=root)
+            resolved = resolver._register_png(
+                ws_icon,
+                craftland_asset_path="lib://fftextures/WorkshopIconLibrary/SampleIcon.png",
+                file_id="fid-ws-1",
+                meta_slice_9=None,
+                is_workshop=True,
+            )
+            self.assertIsNotNone(resolved)
+            rec = resolver.manifest["slices"][resolved.slice_id]
+            self.assertEqual(rec["file"], "imported/workshop/SampleIcon.png")
+
+            # Batch import two .ui files with identical basenames in different subdirectories
+            ui_a = root / "Assets" / "Shop" / "Main.ui"
+            ui_b = root / "Assets" / "Inventory" / "Main.ui"
+            ui_a.parent.mkdir(parents=True)
+            ui_b.parent.mkdir(parents=True)
+            doc = json.dumps(
+                {
+                    "_tag": {"type": "UIRootEntity"},
+                    "_entityId": "r1",
+                    "_entityName": "Main",
+                    "propsData": {"transform": {"sizeDelta": {"x": 1500, "y": 750}}},
+                    "children": [],
+                }
+            )
+            ui_a.write_text(doc, encoding="utf-8")
+            ui_b.write_text(doc, encoding="utf-8")
+            out_root = root / "previews"
+            batch_res = imp.run_import_pipeline(
+                local_ui_paths=[ui_a, ui_b],
+                out_root=out_root,
+                catalog_dir=cat_dir,
+                workspace_root=root,
+                overwrite=True,
+            )
+            self.assertTrue(batch_res["ok"])
+            slugs = [r["slug"] for r in batch_res["imported"]]
+            self.assertEqual(len(set(slugs)), 2, msg=f"Duplicate slugs collided: {slugs}")
+            for s in slugs:
+                self.assertTrue((out_root / s / "index.html").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

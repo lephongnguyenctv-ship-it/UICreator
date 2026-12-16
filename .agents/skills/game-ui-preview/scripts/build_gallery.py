@@ -78,7 +78,7 @@ def detect_craftland_project_root(start_dir: Path, explicit_root: Path | None = 
         resolved = explicit_root.resolve()
         if (resolved / "main.gproj").is_file() or ((resolved / "Assets").is_dir() and (resolved / "ProjectSettings").is_dir()):
             return resolved
-        return resolved
+        return None
 
     cur = start_dir.resolve()
     if cur.is_file():
@@ -107,17 +107,11 @@ def _render_launch_bat(bat_dir: Path, previews_root: Path, catalog_dir: Path, pr
     except ValueError:
         hub_url_rel = "previews/index.html"
 
-    is_craftland = (resolved_proj / "main.gproj").is_file() or (
-        (resolved_proj / "Assets").is_dir() and (resolved_proj / "ProjectSettings").is_dir()
-    )
-    if is_craftland:
-        args_parts = []
-        if proj_rel != ".":
-            args_parts.append(f'--project-root "{proj_rel}"')
-        args_parts.append(f"--output {cat_rel} --serve --port 17890 --open")
-        script_args = " ".join(args_parts)
-    else:
-        script_args = f"--output {cat_rel} --serve --port 17890 --open"
+    args_parts = []
+    if proj_rel != ".":
+        args_parts.append(f'--project-root "{proj_rel}"')
+    args_parts.append(f'--output "{cat_rel}" --serve --port 17890 --open')
+    script_args = " ".join(args_parts)
 
     return ROOT_BAT_TEMPLATE.format(
         hub_url_rel=hub_url_rel,
