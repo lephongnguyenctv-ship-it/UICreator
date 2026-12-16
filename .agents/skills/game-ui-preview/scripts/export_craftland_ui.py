@@ -870,6 +870,96 @@ def _resolve_mcp_texture_source(
     return None
 
 
+def _normalize_rgba_dict(val: Any, default_hex: str = "#FFFFFF") -> dict[str, Any]:
+    """Normalize a Craftland {r, g, b, a} dict or #RRGGBB string into {r:0..255, g:0..255, b:0..255, a:0..1}."""
+    if isinstance(val, dict):
+        r = max(0, min(255, int(round(float(val.get("r", 255) if val.get("r") is not None else 255)))))
+        g = max(0, min(255, int(round(float(val.get("g", 255) if val.get("g") is not None else 255)))))
+        b = max(0, min(255, int(round(float(val.get("b", 255) if val.get("b") is not None else 255)))))
+        raw_a = val.get("a", 1.0)
+        a = max(0.0, min(1.0, float(raw_a if raw_a is not None else 1.0)))
+        return {"r": r, "g": g, "b": b, "a": round(a, 3)}
+    s = str(val or default_hex).strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) in (6, 8):
+        try:
+            r = int(s[0:2], 16)
+            g = int(s[2:4], 16)
+            b = int(s[4:6], 16)
+            a = int(s[6:8], 16) / 255.0 if len(s) == 8 else 1.0
+            return {"r": r, "g": g, "b": b, "a": round(a, 3)}
+        except ValueError:
+            pass
+    return {"r": 255, "g": 255, "b": 255, "a": 1.0}
+
+
+def _is_active_gradient(comp: dict[str, Any]) -> bool:
+    """Return True if gradient mode > 0 and top/bottom are not both identity white."""
+    mode = int(comp.get("gradient", 0) or 0)
+    if mode <= 0:
+        return False
+    top = _normalize_rgba_dict(comp.get("gradientTop"))
+    bot = _normalize_rgba_dict(comp.get("gradientBottom"))
+    white = {"r": 255, "g": 255, "b": 255, "a": 1.0}
+    return not (top == white and bot == white)
+
+
+def _midpoint_gradient_hex(top: dict[str, Any], bot: dict[str, Any]) -> str:
+    """Compute #RRGGBB midpoint color for remote-only fallback when disk gradient patching is unavailable."""
+    r = max(0, min(255, int(round((float(top.get("r", 255)) + float(bot.get("r", 255))) / 2.0))))
+    g = max(0, min(255, int(round((float(top.get("g", 255)) + float(bot.get("g", 255))) / 2.0))))
+    b = max(0, min(255, int(round((float(top.get("b", 255)) + float(bot.get("b", 255))) / 2.0))))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def _patch_local_ui_gradients(
+    local_ui_path: Path,
+    patches: dict[str, tuple[str, dict[str, Any]]],
+    refresh_client: Any | None = None,
+    ui_rel_path: str | None = None,
+) -> int:
+    """Patch propsData.image/button gradient fields into a local .ui file (preserving trailing FE suffix)."""
+    if not patches or not local_ui_path.is_file():
+        return 0
+    from craftland_ui_rewire import parse_craftland_ui_with_suffix, serialize_craftland_ui_with_suffix
+
+    raw = local_ui_path.read_text(encoding="utf-8")
+    doc, suffix = parse_craftland_ui_with_suffix(raw)
+    patched = 0
+
+    def _walk(node: dict[str, Any]) -> None:
+        nonlocal patched
+        eid = str(node.get("_entityId") or "").strip()
+        if eid in patches:
+            comp_key, grad_data = patches[eid]
+            pd = node.get("propsData")
+            if not isinstance(pd, dict):
+                pd = {}
+                node["propsData"] = pd
+            comp = pd.get(comp_key)
+            if not isinstance(comp, dict):
+                comp = {}
+                pd[comp_key] = comp
+            comp["gradient"] = int(grad_data["gradient"])
+            comp["gradientTop"] = dict(grad_data["gradientTop"])
+            comp["gradientBottom"] = dict(grad_data["gradientBottom"])
+            patched += 1
+        for ch in node.get("children") or []:
+            if isinstance(ch, dict):
+                _walk(ch)
+
+    _walk(doc)
+    if patched > 0:
+        local_ui_path.write_text(serialize_craftland_ui_with_suffix(doc, suffix), encoding="utf-8")
+        if refresh_client is not None and ui_rel_path:
+            try:
+                refresh_client.call_tool("asset-refresh", {"targets": [ui_rel_path], "saveBefore": False})
+            except Exception:
+                pass
+    return patched
+
+
 def apply_plan_to_craftland_mcp(
     plan: dict[str, Any],
     client: CraftlandMcpClient,
@@ -877,6 +967,7 @@ def apply_plan_to_craftland_mcp(
     ui_name: str,
     take_snapshot: bool = False,
     force_create_new: bool = False,
+    project_root: Path | None = None,
 ) -> dict[str, Any]:
     """Create or update <ui_directory>/<ui_name>.ui in Craftland Studio via MCP."""
     ui_rel_path = f"{ui_directory.rstrip('/')}/{ui_name}.ui"
@@ -934,6 +1025,8 @@ def apply_plan_to_craftland_mcp(
     tex_cache: dict[str, Any] = {}
     created_count = 0
     mcp_warnings: list[str] = []
+    disk_gradient_patches: dict[str, tuple[str, dict[str, Any]]] = {}
+    remote_grad_fallbacks: list[tuple[str, str, str, str, dict[str, Any], dict[str, Any]]] = []
 
     for ent in plan_entities:
         if not isinstance(ent, dict) or ent.get("entityType") == "UIRootEntity":
@@ -976,8 +1069,10 @@ def apply_plan_to_craftland_mcp(
         if entity_type == "UITextEntity" and isinstance(ent.get("text"), dict):
             t = ent["text"]
             align = t.get("alignment") or {}
-            has_shadow = bool(t.get("shadow", False) or t.get("outline", False))
-            shadow_col = str(t.get("shadowColor") or t.get("outlineColor") or "#000000")
+            has_shadow = bool(t.get("shadow", False))
+            has_outline = bool(t.get("outline", False))
+            shadow_col = str(t.get("shadowColor") or "#000000")
+            grad_mode = max(0, min(3, int(t.get("gradient", 0) or 0)))
             props.update(
                 {
                     "text.value": str(t.get("value") or " "),
@@ -986,15 +1081,39 @@ def apply_plan_to_craftland_mcp(
                     "text.color": str(t.get("color") or "#FFFFFF"),
                     "text.alignment.h": str(align.get("h") or "center"),
                     "text.alignment.v": str(align.get("v") or "middle"),
+                    "text.lineSpacing": round(float(t.get("lineSpacing", 0) or 0), 2),
+                    "text.fontStyle.bold": bool(t.get("bold", False)),
+                    "text.fontStyle.italic": bool(t.get("italic", False)),
+                    "text.fontStyle.underline": bool(t.get("underline", False)),
                     "text.shadow": has_shadow,
                     "text.shadowColor": shadow_col,
+                    "text.outline": has_outline,
                     "text.overflow": int(t.get("overflow", 0)),
+                    "text.gradient": grad_mode,
                 }
             )
+            if has_outline:
+                raw_oa = t.get("outlineAlpha", 1.0)
+                out_alpha = max(0.0, min(1.0, float(raw_oa if raw_oa is not None else 1.0)))
+                raw_ow = t.get("outlineWidth", t.get("outlineOffset", 1))
+                out_offset = max(0.0, min(5.0, float(raw_ow if raw_ow is not None else 1.0)))
+                props.update(
+                    {
+                        "text.outlineColor": str(t.get("outlineColor") or "#000000"),
+                        "text.outlineAlpha": round(out_alpha, 3),
+                        "text.outlineOffset": round(out_offset, 2),
+                    }
+                )
+            if grad_mode > 0 and _is_active_gradient(t):
+                props["text.gradientTop"] = _normalize_rgba_dict(t.get("gradientTop"))
+                props["text.gradientBottom"] = _normalize_rgba_dict(t.get("gradientBottom"))
+            else:
+                props["text.gradient"] = 0
 
         elif entity_type == "UIImageEntity" and isinstance(ent.get("image"), dict):
             img = ent["image"]
-            props["image.color"] = str(img.get("color") or "#FFFFFF")
+            base_col = str(img.get("color") or "#FFFFFF")
+            props["image.color"] = base_col
             props["image.fillType"] = int(img.get("fillType", 0))
             rev = img.get("reverse")
             if isinstance(rev, dict):
@@ -1002,6 +1121,16 @@ def apply_plan_to_craftland_mcp(
                     props["image.reverse.x"] = True
                 if rev.get("y"):
                     props["image.reverse.y"] = True
+
+            if _is_active_gradient(img):
+                g_top = _normalize_rgba_dict(img.get("gradientTop"))
+                g_bot = _normalize_rgba_dict(img.get("gradientBottom"))
+                g_mode = max(1, min(2, int(img.get("gradient", 1) or 1)))
+                disk_gradient_patches[created_id] = (
+                    "image",
+                    {"gradient": g_mode, "gradientTop": g_top, "gradientBottom": g_bot},
+                )
+                remote_grad_fallbacks.append((created_id, final_name, "image", base_col, g_top, g_bot))
 
             src_val = _resolve_mcp_texture_source(client, img, tex_cache)
             if src_val:
@@ -1013,12 +1142,23 @@ def apply_plan_to_craftland_mcp(
 
         elif entity_type == "UIButtonEntity" and isinstance(ent.get("button"), dict):
             btn = ent["button"]
-            props["button.normal"] = str(btn.get("normal") or "#FFFFFF")
-            props["button.highlight"] = str(btn.get("highlight") or "#FFFFFF")
+            base_col = str(btn.get("normal") or "#FFFFFF")
+            props["button.normal"] = base_col
+            props["button.highlight"] = str(btn.get("highlight") or base_col)
             props["button.pressed"] = str(btn.get("pressed") or "#C5C5C5")
             props["button.disabled"] = str(btn.get("disabled") or "#808080")
             props["button.fillType"] = int(btn.get("fillType", 1))
             props["button.disableCollider"] = bool(btn.get("disableCollider", False))
+
+            if _is_active_gradient(btn):
+                g_top = _normalize_rgba_dict(btn.get("gradientTop"))
+                g_bot = _normalize_rgba_dict(btn.get("gradientBottom"))
+                g_mode = max(1, min(2, int(btn.get("gradient", 1) or 1)))
+                disk_gradient_patches[created_id] = (
+                    "button",
+                    {"gradient": g_mode, "gradientTop": g_top, "gradientBottom": g_bot},
+                )
+                remote_grad_fallbacks.append((created_id, final_name, "button", base_col, g_top, g_bot))
 
             src_val = _resolve_mcp_texture_source(client, btn, tex_cache)
             if src_val:
@@ -1067,6 +1207,40 @@ def apply_plan_to_craftland_mcp(
 
     client.call_tool("asset-save", {"assetId": ui_id})
 
+    if disk_gradient_patches:
+        local_ui_path = (project_root.resolve() / ui_rel_path) if project_root is not None else None
+        if local_ui_path is not None and local_ui_path.is_file():
+            _patch_local_ui_gradients(
+                local_ui_path,
+                disk_gradient_patches,
+                refresh_client=client,
+                ui_rel_path=ui_rel_path,
+            )
+        else:
+            applied_fallback = False
+            for eid, wname, comp_key, base_col, g_top, g_bot in remote_grad_fallbacks:
+                if base_col.upper() == "#FFFFFF":
+                    mid_hex = _midpoint_gradient_hex(g_top, g_bot)
+                    fb_props = (
+                        {"image.color": mid_hex}
+                        if comp_key == "image"
+                        else {"button.normal": mid_hex, "button.highlight": mid_hex}
+                    )
+                    try:
+                        client.call_tool(
+                            "asset-entity-update",
+                            {"assetId": ui_id, "entityIds": eid, "properties": fb_props},
+                        )
+                        applied_fallback = True
+                    except Exception:
+                        pass
+                mcp_warnings.append(
+                    f'Widget "{wname}" ({comp_key}) gradient could not be patched in remote-only MCP mode '
+                    "(Craftland MCP schema omits image/button gradient); fell back to midpoint tint."
+                )
+            if applied_fallback:
+                client.call_tool("asset-save", {"assetId": ui_id})
+
     # Readback audit via asset-get
     audit_info = client.call_tool("asset-get", {"assetId": ui_id, "withEntities": "true"})
     verified_entities = len(audit_info.get("entities") or []) if isinstance(audit_info, dict) else (created_count + 1)
@@ -1095,6 +1269,7 @@ def apply_plan_to_craftland_mcp(
         "verifiedEntityCount": verified_entities,
         "mcpWarnings": mcp_warnings,
         "snapshotBytes": snapshot_bytes,
+        "diskGradientPatches": disk_gradient_patches,
     }
 
 
@@ -1388,6 +1563,7 @@ def run_export_pipeline(
             ui_directory=clean_ui_directory,
             ui_name=target_ui_name,
             take_snapshot=take_snapshot,
+            project_root=resolved_proj,
         )
         all_warnings = list(warnings) + [{"type": "mcp-warning", "message": w} for w in mcp_res.get("mcpWarnings", [])]
 

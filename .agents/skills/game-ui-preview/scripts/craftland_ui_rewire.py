@@ -1152,7 +1152,7 @@ def replace_and_rewire_ui(
     target_asset_id: str | None = None,
 ) -> dict[str, Any]:
     """Safely back up an existing .ui, create the replacement .ui, and rewire all 5 binding layers."""
-    from export_craftland_ui import apply_plan_to_craftland_mcp
+    from export_craftland_ui import _patch_local_ui_gradients, apply_plan_to_craftland_mcp
 
     clean_dir = _normalize_rel_path(ui_directory).rstrip("/")
     target_ui_path = f"{clean_dir}/{ui_name}.ui" if clean_dir else f"{ui_name}.ui"
@@ -1285,6 +1285,7 @@ def replace_and_rewire_ui(
         ui_name=target_create_name,
         take_snapshot=False,
         force_create_new=True,
+        project_root=resolved_proj,
     )
     new_ui_id = str(mcp_res["uiId"])
     new_ui_path = str(mcp_res["uiPath"])
@@ -1465,6 +1466,17 @@ def replace_and_rewire_ui(
             fallback_ecaprops_by_new_id[new_eid] = comp_dict
 
     client.call_tool("asset-save", {"assetId": new_ui_id})
+
+    disk_grad_patches = mcp_res.get("diskGradientPatches") or {}
+    if disk_grad_patches:
+        local_new_ui_path = (resolved_proj / new_ui_path).resolve()
+        if local_new_ui_path.is_file():
+            _patch_local_ui_gradients(
+                local_new_ui_path,
+                disk_grad_patches,
+                refresh_client=client,
+                ui_rel_path=new_ui_path,
+            )
 
     if fallback_ecaprops_by_new_id:
         local_new_ui_path = (resolved_proj / new_ui_path).resolve()

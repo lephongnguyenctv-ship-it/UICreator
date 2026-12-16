@@ -1144,6 +1144,211 @@ class CraftlandUiRewireTests(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertEqual(json.loads(orig_ui.read_text(encoding="utf-8")), {"original": True})
 
+    def test_export_text_styles_gradients_and_local_vs_remote_widget_gradients(self) -> None:
+        grad_plan = {
+            "format": "craftland-ui-entity-plan/v2",
+            "entities": [
+                {
+                    "id": "plan_root",
+                    "parentId": None,
+                    "entityType": "UIRootEntity",
+                    "name": "Root",
+                    "activeSelf": True,
+                    "priority": 0,
+                    "alpha": 100,
+                    "transform": {},
+                },
+                {
+                    "id": "plan_title",
+                    "parentId": "plan_root",
+                    "entityType": "UITextEntity",
+                    "name": "TitleTxt",
+                    "activeSelf": True,
+                    "priority": 10,
+                    "alpha": 100,
+                    "transform": {
+                        "rotate": 0,
+                        "anchorMin": {"x": 0.5, "y": 0.5},
+                        "anchorMax": {"x": 0.5, "y": 0.5},
+                        "pivot": {"x": 0.5, "y": 0.5},
+                        "anchoredPosition": {"x": 0, "y": 100},
+                        "sizeDelta": {"x": 400, "y": 80},
+                    },
+                    "text": {
+                        "value": "CHECKPOINT 5!",
+                        "font": "Default",
+                        "fontSize": 70,
+                        "color": "#FFFFFF",
+                        "alignment": {"h": "center", "v": "middle"},
+                        "lineSpacing": 4,
+                        "bold": True,
+                        "italic": True,
+                        "underline": True,
+                        "outline": True,
+                        "outlineColor": "#B37100",
+                        "outlineAlpha": 0.85,
+                        "outlineWidth": 2,
+                        "shadow": False,
+                        "shadowColor": "#000000",
+                        "overflow": 1,
+                        "gradient": 1,
+                        "gradientTop": {"r": 254, "g": 240, "b": 138, "a": 1},
+                        "gradientBottom": {"r": 255, "g": 162, "b": 0, "a": 1},
+                    },
+                },
+                {
+                    "id": "plan_card",
+                    "parentId": "plan_root",
+                    "entityType": "UIImageEntity",
+                    "name": "CardBg",
+                    "activeSelf": True,
+                    "priority": 20,
+                    "alpha": 100,
+                    "transform": {
+                        "rotate": 0,
+                        "anchorMin": {"x": 0.5, "y": 0.5},
+                        "anchorMax": {"x": 0.5, "y": 0.5},
+                        "pivot": {"x": 0.5, "y": 0.5},
+                        "anchoredPosition": {"x": 0, "y": 0},
+                        "sizeDelta": {"x": 244, "y": 314},
+                    },
+                    "image": {
+                        "fileId": "b063b0439839b3d97a8fd2aa6a57ef8b",
+                        "assetPath": "lib://fftextures/WorkshopIconLibrary/T_34_M_WS_ICON_SQUARE.png",
+                        "color": "#FFFFFF",
+                        "fillType": 1,
+                        "reverse": {"x": False, "y": False},
+                        "gradient": 1,
+                        "gradientTop": {"r": 64, "g": 228, "b": 255, "a": 1},
+                        "gradientBottom": {"r": 0, "g": 110, "b": 230, "a": 1},
+                    },
+                },
+                {
+                    "id": "plan_btn",
+                    "parentId": "plan_root",
+                    "entityType": "UIButtonEntity",
+                    "name": "KeepRunningBtn",
+                    "activeSelf": True,
+                    "priority": 30,
+                    "alpha": 100,
+                    "transform": {
+                        "rotate": 0,
+                        "anchorMin": {"x": 0.5, "y": 0.5},
+                        "anchorMax": {"x": 0.5, "y": 0.5},
+                        "pivot": {"x": 0.5, "y": 0.5},
+                        "anchoredPosition": {"x": 0, "y": -120},
+                        "sizeDelta": {"x": 344, "y": 86},
+                    },
+                    "button": {
+                        "fileId": "b063b0439839b3d97a8fd2aa6a57ef8b",
+                        "assetPath": "lib://fftextures/WorkshopIconLibrary/T_34_M_WS_ICON_SQUARE.png",
+                        "normal": "#FFFFFF",
+                        "highlight": "#FFFFFF",
+                        "pressed": "#C5C5C5",
+                        "disabled": "#808080",
+                        "fillType": 1,
+                        "disableCollider": False,
+                        "gradient": 1,
+                        "gradientTop": {"r": 255, "g": 235, "b": 77, "a": 1},
+                        "gradientBottom": {"r": 255, "g": 146, "b": 0, "a": 1},
+                    },
+                },
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Local disk project -> patches image/button gradients into .ui and refreshes MCP
+            proj = Path(td) / "LocalProj"
+            proj.mkdir(parents=True)
+            mock_local = MockCraftlandMcpServer(proj)
+            mock_local.assets["b063b0439839b3d97a8fd2aa6a57ef8b"] = {
+                "id": "b063b0439839b3d97a8fd2aa6a57ef8b",
+                "path": "lib://fftextures/WorkshopIconLibrary/T_34_M_WS_ICON_SQUARE.png",
+                "doc": {},
+                "suffix": "",
+            }
+            mock_local.path_to_id["lib://fftextures/workshopiconlibrary/t_34_m_ws_icon_square.png"] = (
+                "b063b0439839b3d97a8fd2aa6a57ef8b"
+            )
+            url_l = mock_local.start()
+            client_l = exp.CraftlandMcpClient(url_l)
+            client_l.initialize()
+            try:
+                res_l = exp.apply_plan_to_craftland_mcp(
+                    plan=grad_plan,
+                    client=client_l,
+                    ui_directory="Assets/HUDs/_Draft",
+                    ui_name="GradDraft",
+                    project_root=proj,
+                )
+                ui_file = proj / "Assets" / "HUDs" / "_Draft" / "GradDraft.ui"
+                self.assertTrue(ui_file.is_file())
+                raw_text = ui_file.read_text(encoding="utf-8")
+                self.assertIn('//"{FE:', raw_text)
+                doc, _ = rewire.parse_craftland_ui_with_suffix(raw_text)
+                by_name = {c["_entityName"]: c["propsData"] for c in doc["children"]}
+
+                title_pd = by_name["TitleTxt"]
+                self.assertTrue(title_pd["text.fontStyle.bold"])
+                self.assertTrue(title_pd["text.fontStyle.italic"])
+                self.assertTrue(title_pd["text.fontStyle.underline"])
+                self.assertTrue(title_pd["text.outline"])
+                self.assertEqual(title_pd["text.outlineColor"], "#B37100")
+                self.assertEqual(title_pd["text.outlineAlpha"], 0.85)
+                self.assertEqual(title_pd["text.outlineOffset"], 2)
+                self.assertEqual(title_pd["text.lineSpacing"], 4)
+                self.assertEqual(title_pd["text.gradient"], 1)
+                self.assertEqual(title_pd["text.gradientTop"], {"r": 254, "g": 240, "b": 138, "a": 1})
+                self.assertEqual(title_pd["text.gradientBottom"], {"r": 255, "g": 162, "b": 0, "a": 1})
+
+                card_img = by_name["CardBg"]["image"]
+                self.assertEqual(card_img["gradient"], 1)
+                self.assertEqual(card_img["gradientTop"], {"r": 64, "g": 228, "b": 255, "a": 1})
+                self.assertEqual(card_img["gradientBottom"], {"r": 0, "g": 110, "b": 230, "a": 1})
+
+                btn_comp = by_name["KeepRunningBtn"]["button"]
+                self.assertEqual(btn_comp["gradient"], 1)
+                self.assertEqual(btn_comp["gradientTop"], {"r": 255, "g": 235, "b": 77, "a": 1})
+                self.assertEqual(btn_comp["gradientBottom"], {"r": 255, "g": 146, "b": 0, "a": 1})
+
+                self.assertIn(["Assets/HUDs/_Draft/GradDraft.ui"], mock_local.refresh_calls)
+                self.assertEqual(res_l["mcpWarnings"], [])
+            finally:
+                client_l.close()
+                mock_local.stop()
+
+            # 2. Remote-only MCP fallback -> falls back to midpoint tint + warning
+            mock_remote = MockCraftlandMcpServer(None)
+            mock_remote.assets["b063b0439839b3d97a8fd2aa6a57ef8b"] = {
+                "id": "b063b0439839b3d97a8fd2aa6a57ef8b",
+                "path": "lib://fftextures/WorkshopIconLibrary/T_34_M_WS_ICON_SQUARE.png",
+                "doc": {},
+                "suffix": "",
+            }
+            mock_remote.path_to_id["lib://fftextures/workshopiconlibrary/t_34_m_ws_icon_square.png"] = (
+                "b063b0439839b3d97a8fd2aa6a57ef8b"
+            )
+            url_r = mock_remote.start()
+            client_r = exp.CraftlandMcpClient(url_r)
+            client_r.initialize()
+            try:
+                res_r = exp.apply_plan_to_craftland_mcp(
+                    plan=grad_plan,
+                    client=client_r,
+                    ui_directory="Assets/HUDs/_Draft",
+                    ui_name="RemoteGrad",
+                    project_root=Path(td) / "NoLocalDir",
+                )
+                asset = mock_remote.assets[res_r["uiId"]]
+                by_name_r = {c["_entityName"]: c["propsData"] for c in asset["doc"]["children"]}
+                self.assertEqual(by_name_r["CardBg"]["image.color"], "#20A9F2")
+                self.assertEqual(by_name_r["KeepRunningBtn"]["button.normal"], "#FFBE26")
+                self.assertEqual(len(res_r["mcpWarnings"]), 2)
+                self.assertTrue(all("remote-only MCP mode" in w for w in res_r["mcpWarnings"]))
+            finally:
+                client_r.close()
+                mock_remote.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

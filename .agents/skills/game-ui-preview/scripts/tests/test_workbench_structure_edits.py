@@ -1190,6 +1190,236 @@ console.log(JSON.stringify({ errors, res }));
             self.assertTrue(wr["flipBtnBefore"])
             self.assertEqual(wr["flipComputedTransformAfterOff"], "none")
 
+    def test_text_styles_gradients_rich_text_and_widget_gradients_extraction(self) -> None:
+        templates_dir = _SCRIPTS_DIR.parent / "templates"
+        extractor_script = _SCRIPTS_DIR / "extract_craftland_plan.mjs"
+        pw_dir = _REPO_ROOT / "node_modules" / "playwright"
+        if not pw_dir.is_dir():
+            self.skipTest("node_modules/playwright not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog_dir = root / "previews" / "_catalog"
+            catalog_dir.mkdir(parents=True)
+            Image.new("RGBA", (32, 32), (255, 255, 255, 255)).save(catalog_dir / "sprite.png")
+            (catalog_dir / "catalog-data.js").write_text(
+                "window.SPRITE_CATALOG = "
+                + json.dumps(
+                    {
+                        "slices": {
+                            "test_sprite": {
+                                "id": "test_sprite",
+                                "file": "sprite.png",
+                                "width": 32,
+                                "height": 32,
+                                "slice_9": [6, 6, 6, 6],
+                            }
+                        }
+                    }
+                )
+                + ";\n",
+                encoding="utf-8",
+            )
+            (catalog_dir / "previews-data.js").write_text("window.PIXEL_PREVIEWS = [];\n", encoding="utf-8")
+
+            slug_dir = root / "previews" / "grad-demo"
+            slug_dir.mkdir(parents=True)
+            shutil.copy2(templates_dir / "pixel-ui-kit.css", slug_dir / "pixel-ui-kit.css")
+            shutil.copy2(templates_dir / "pixel-ui-kit.js", slug_dir / "pixel-ui-kit.js")
+            edits_payload = {
+                "labelEdits": {
+                    "0.0": {
+                        "color": "#FFFFFF",
+                        "alpha": 100,
+                        "fontSize": 64,
+                        "alignH": "center",
+                        "bold": True,
+                        "italic": True,
+                        "underline": True,
+                        "shadow": False,
+                        "outline": True,
+                        "outlineColor": "#B37100",
+                        "outlineAlpha": 0.85,
+                        "outlineWidth": 2,
+                        "lineSpacing": 4,
+                        "overflow": 1,
+                        "gradient": 1,
+                        "gradientTop": "#FEF08A",
+                        "gradientTopAlpha": 100,
+                        "gradientBottom": "#FFA200",
+                        "gradientBottomAlpha": 100,
+                    }
+                },
+                "imageEdits": {
+                    "0.4": {
+                        "color": "#FFFFFF",
+                        "tintMode": "multiply",
+                        "alpha": 100,
+                        "fillType": 1,
+                        "gradient": 1,
+                        "gradientTop": "#40E4FF",
+                        "gradientTopAlpha": 100,
+                        "gradientBottom": "#006EE6",
+                        "gradientBottomAlpha": 100,
+                    },
+                    "0.5": {
+                        "color": "#FFFFFF",
+                        "tintMode": "multiply",
+                        "alpha": 100,
+                        "fillType": 1,
+                        "gradient": 1,
+                        "gradientTop": "#FFEB4D",
+                        "gradientTopAlpha": 100,
+                        "gradientBottom": "#FF9200",
+                        "gradientBottomAlpha": 100,
+                    },
+                },
+            }
+            (slug_dir / "ui-edits.js").write_text(
+                f'window.PIXELUI_EDITS = window.PIXELUI_EDITS || {{}};\nwindow.PIXELUI_EDITS["grad-demo"] = {json.dumps(edits_payload)};\n',
+                encoding="utf-8",
+            )
+            page_path = slug_dir / "index.html"
+            page_path.write_text(
+                """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="./pixel-ui-kit.css">
+  <style>
+    #game-canvas { position: relative; width: 1500px; height: 750px; }
+    .root-view { position: absolute; left: 0; top: 0; width: 1500px; height: 750px; }
+    .wb-title { position: absolute; left: 400px; top: 40px; width: 600px; height: 80px; }
+    .css-grad-title {
+      position: absolute; left: 400px; top: 130px; width: 600px; height: 80px;
+      font-size: 56px; font-weight: 800; font-style: italic; text-transform: uppercase;
+      color: #fef08a;
+      background: linear-gradient(180deg, #fffbe2 0%, #e88a00 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      -webkit-text-stroke: 1.5px #4a2400;
+    }
+    .speed-txt {
+      position: absolute; left: 400px; top: 230px; width: 650px; height: 32px;
+      font-size: 25px; font-weight: 700; text-transform: uppercase; color: #f8fafc;
+    }
+    .speed-hl { color: #34ff82; }
+    .next-txt {
+      position: absolute; left: 400px; top: 280px; width: 680px; height: 32px;
+      font-size: 24px; font-weight: 700; text-transform: uppercase; color: #f1f5f9; text-align: center;
+    }
+    .next-gems { color: #30ceff; }
+    .next-sep { color: #cbd5e1; margin: 0 6px; }
+    .next-speed { color: #ffbe1a; }
+    .card-bg { position: absolute !important; left: 400px; top: 340px; width: 244px; height: 314px; }
+    .cta-btn { position: absolute !important; left: 700px; top: 380px; width: 344px; height: 86px; }
+  </style>
+</head>
+<body data-catalog-base="../_catalog/" data-default-mode="final" data-ui-profile="craftland" data-default-res="1500x750">
+  <main class="workbench-stage">
+    <div id="game-canvas" style="position:relative;width:1500px;height:750px;">
+      <div class="root-view" data-ui-view="main" data-craftland-name="MainView">
+        <div class="wb-title" data-craftland-name="EditedTitleTxt">CHECKPOINT 5!</div>
+        <div class="css-grad-title" data-craftland-name="CssGradTitleTxt">CHECKPOINT 5!</div>
+        <div class="speed-txt" data-craftland-name="SpeedUpgradeTxt">
+          BASE SPEED PERMANENTLY UP: <span class="speed-hl">24 → 36 Speed/s (+12)</span>
+        </div>
+        <div class="next-txt" data-craftland-name="NextCheckpointTxt">
+          NEXT CHECKPOINT (STAGE <span>6</span>): <span class="next-gems">+100 GEMS</span><span class="next-sep">•</span><span class="next-speed">+15 SPEED/s</span>
+        </div>
+        <div class="px-9slice px-9slice--hd card-bg" data-slice-id="test_sprite" data-slice-9="6,6,6,6" data-craftland-name="CardBg"></div>
+        <button type="button" class="px-9slice px-9slice--hd px-btn cta-btn" data-slice-id="test_sprite" data-slice-9="6,6,6,6" data-craftland-name="KeepRunningBtn"></button>
+      </div>
+    </div>
+  </main>
+  <script src="../_catalog/catalog-data.js"></script>
+  <script src="../_catalog/previews-data.js"></script>
+  <script src="./ui-edits.js"></script>
+  <script src="./pixel-ui-kit.js"></script>
+</body>
+</html>
+""",
+                encoding="utf-8",
+            )
+
+            plan_path = root / "plan.json"
+            env = os.environ.copy()
+            env["NODE_PATH"] = str(_REPO_ROOT / "node_modules")
+            proc = subprocess.run(
+                [
+                    "node",
+                    str(extractor_script),
+                    "--page",
+                    str(page_path),
+                    "--view",
+                    "main",
+                    "--width",
+                    "1500",
+                    "--height",
+                    "750",
+                    "--out",
+                    str(plan_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"extract_craftland_plan.mjs failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            by_name = {ent["name"]: ent for ent in plan["entities"]}
+
+            ed_title = by_name["EditedTitleTxt"]["text"]
+            self.assertTrue(ed_title["bold"])
+            self.assertTrue(ed_title["italic"])
+            self.assertTrue(ed_title["underline"])
+            self.assertTrue(ed_title["outline"])
+            self.assertEqual(ed_title["outlineColor"], "#B37100")
+            self.assertAlmostEqual(ed_title["outlineAlpha"], 0.85, places=2)
+            self.assertEqual(ed_title["outlineWidth"], 2)
+            self.assertEqual(ed_title["lineSpacing"], 4)
+            self.assertEqual(ed_title["gradient"], 1)
+            self.assertEqual(ed_title["gradientTop"], {"r": 254, "g": 240, "b": 138, "a": 1})
+            self.assertEqual(ed_title["gradientBottom"], {"r": 255, "g": 162, "b": 0, "a": 1})
+
+            css_title = by_name["CssGradTitleTxt"]["text"]
+            self.assertEqual(css_title["color"], "#FFFFFF")
+            self.assertTrue(css_title["bold"])
+            self.assertTrue(css_title["italic"])
+            self.assertTrue(css_title["outline"])
+            self.assertEqual(css_title["outlineColor"], "#4A2400")
+            self.assertEqual(css_title["gradient"], 1)
+            self.assertEqual(css_title["gradientTop"], {"r": 255, "g": 251, "b": 226, "a": 1})
+            self.assertEqual(css_title["gradientBottom"], {"r": 232, "g": 138, "b": 0, "a": 1})
+            self.assertFalse(
+                any(w.get("type") == "unsupported-css-gradient" and w.get("selector") == "CssGradTitleTxt" for w in plan.get("warnings") or [])
+            )
+
+            spd = by_name["SpeedUpgradeTxt"]["text"]
+            self.assertEqual(spd["color"], "#F8FAFC")
+            self.assertEqual(spd["value"], "BASE SPEED PERMANENTLY UP: [34FF82]24 → 36 SPEED/S (+12)[-]")
+
+            nxt = by_name["NextCheckpointTxt"]["text"]
+            self.assertEqual(nxt["color"], "#F1F5F9")
+            self.assertEqual(nxt["alignment"]["h"], "center")
+            self.assertEqual(
+                nxt["value"],
+                "NEXT CHECKPOINT (STAGE 6): [30CEFF]+100 GEMS[-] [CBD5E1]•[-] [FFBE1A]+15 SPEED/S[-]",
+            )
+
+            card = by_name["CardBg"]["image"]
+            self.assertEqual(card["gradient"], 1)
+            self.assertEqual(card["gradientTop"], {"r": 64, "g": 228, "b": 255, "a": 1})
+            self.assertEqual(card["gradientBottom"], {"r": 0, "g": 110, "b": 230, "a": 1})
+
+            btn = by_name["KeepRunningBtn"]["button"]
+            self.assertEqual(btn["gradient"], 1)
+            self.assertEqual(btn["gradientTop"], {"r": 255, "g": 235, "b": 77, "a": 1})
+            self.assertEqual(btn["gradientBottom"], {"r": 255, "g": 146, "b": 0, "a": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

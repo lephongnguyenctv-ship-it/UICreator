@@ -411,6 +411,172 @@ async function main() {
           return { hex: `#${toHex(r)}${toHex(g)}${toHex(b)}`, alpha: a };
         }
 
+        function roundAlpha3(a) {
+          const n = Number(a);
+          if (!Number.isFinite(n)) return 1;
+          return Math.round(Math.max(0, Math.min(1, n)) * 1000) / 1000;
+        }
+
+        function hexAlphaToRgbaObj(hexStr, alphaUnit = 1) {
+          const parsed = rgbToHexAndAlpha(hexStr);
+          const h = parsed.hex.replace('#', '');
+          const r = parseInt(h.slice(0, 2), 16) || 0;
+          const g = parseInt(h.slice(2, 4), 16) || 0;
+          const b = parseInt(h.slice(4, 6), 16) || 0;
+          return { r, g, b, a: roundAlpha3(alphaUnit) };
+        }
+
+        function parseCssColorToRgbaObj(colorStr) {
+          if (!colorStr) return null;
+          const s = String(colorStr).trim();
+          if (/^#[0-9a-fA-F]{8}$/.test(s)) {
+            return {
+              r: parseInt(s.slice(1, 3), 16),
+              g: parseInt(s.slice(3, 5), 16),
+              b: parseInt(s.slice(5, 7), 16),
+              a: roundAlpha3(parseInt(s.slice(7, 9), 16) / 255),
+            };
+          }
+          if (/^#[0-9a-fA-F]{6}$/.test(s) || /^#[0-9a-fA-F]{3}$/.test(s)) {
+            return hexAlphaToRgbaObj(s, 1);
+          }
+          const m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+          if (!m) return null;
+          return {
+            r: Math.max(0, Math.min(255, Math.round(parseFloat(m[1])))),
+            g: Math.max(0, Math.min(255, Math.round(parseFloat(m[2])))),
+            b: Math.max(0, Math.min(255, Math.round(parseFloat(m[3])))),
+            a: roundAlpha3(m[4] === undefined ? 1 : parseFloat(m[4])),
+          };
+        }
+
+        function isIdentityWhiteGradientObj(gradMode, topObj, botObj) {
+          if (!gradMode) return true;
+          const isWhite = o =>
+            o &&
+            Number(o.r) === 255 &&
+            Number(o.g) === 255 &&
+            Number(o.b) === 255 &&
+            Math.abs(Number(o.a ?? 1) - 1) <= 1e-3;
+          return isWhite(topObj) && isWhite(botObj);
+        }
+
+        function parseCssLinearGradient(gradStr) {
+          if (!gradStr) return null;
+          const s = String(gradStr);
+          const idx = s.toLowerCase().indexOf('linear-gradient(');
+          if (idx < 0) return null;
+          let depth = 0;
+          let start = -1;
+          let end = -1;
+          for (let i = idx; i < s.length; i++) {
+            const ch = s[i];
+            if (ch === '(') {
+              if (depth === 0) start = i + 1;
+              depth++;
+            } else if (ch === ')') {
+              depth--;
+              if (depth === 0) {
+                end = i;
+                break;
+              }
+            }
+          }
+          if (start < 0 || end <= start) return null;
+          const inner = s.slice(start, end);
+          const args = [];
+          let cur = '';
+          let pDepth = 0;
+          for (let i = 0; i < inner.length; i++) {
+            const ch = inner[i];
+            if (ch === '(') pDepth++;
+            else if (ch === ')') pDepth = Math.max(0, pDepth - 1);
+            if (ch === ',' && pDepth === 0) {
+              if (cur.trim()) args.push(cur.trim());
+              cur = '';
+            } else {
+              cur += ch;
+            }
+          }
+          if (cur.trim()) args.push(cur.trim());
+          if (args.length < 2) return null;
+
+          let angleDeg = 180;
+          let stopStartIdx = 0;
+          const firstArg = args[0].toLowerCase().trim();
+          const angMatch = firstArg.match(/^(-?[\d.eE+-]+)\s*(deg|rad|grad|turn)$/i);
+          if (firstArg.startsWith('to ')) {
+            stopStartIdx = 1;
+            if (firstArg.includes('right')) angleDeg = 90;
+            else if (firstArg.includes('left')) angleDeg = 270;
+            else if (firstArg.includes('top')) angleDeg = 0;
+            else angleDeg = 180;
+          } else if (angMatch) {
+            stopStartIdx = 1;
+            const val = parseFloat(angMatch[1]);
+            const unit = angMatch[2].toLowerCase();
+            if (unit === 'rad') angleDeg = (val * 180) / Math.PI;
+            else if (unit === 'grad') angleDeg = val * 0.9;
+            else if (unit === 'turn') angleDeg = val * 360;
+            else angleDeg = val;
+          }
+          angleDeg = ((angleDeg % 360) + 360) % 360;
+          const isHoriz = (angleDeg >= 45 && angleDeg < 135) || (angleDeg >= 225 && angleDeg < 315);
+          const reverseStops = angleDeg < 45 || angleDeg >= 315 || (angleDeg >= 225 && angleDeg < 315);
+
+          const stops = [];
+          for (let i = stopStartIdx; i < args.length; i++) {
+            const cm = args[i].match(/rgba?\([^)]+\)|#[0-9a-fA-F]{3,8}/);
+            if (cm) {
+              const parsed = parseCssColorToRgbaObj(cm[0]);
+              if (parsed) stops.push(parsed);
+            }
+          }
+          if (stops.length < 2) return null;
+          let top = stops[0];
+          let bot = stops[stops.length - 1];
+          if (reverseStops) {
+            const tmp = top;
+            top = bot;
+            bot = tmp;
+          }
+          return {
+            gradient: isHoriz ? 2 : 1,
+            gradientTop: top,
+            gradientBottom: bot,
+          };
+        }
+
+        function extractWidgetGradient(el, cs, imgEdit) {
+          const white = { r: 255, g: 255, b: 255, a: 1 };
+          if (imgEdit && imgEdit.gradient !== undefined) {
+            const mode = Math.max(0, Math.min(2, Number(imgEdit.gradient) || 0));
+            const top = hexAlphaToRgbaObj(
+              imgEdit.gradientTop || '#FFFFFF',
+              (imgEdit.gradientTopAlpha !== undefined ? Number(imgEdit.gradientTopAlpha) : 100) / 100
+            );
+            const bot = hexAlphaToRgbaObj(
+              imgEdit.gradientBottom || '#FFFFFF',
+              (imgEdit.gradientBottomAlpha !== undefined ? Number(imgEdit.gradientBottomAlpha) : 100) / 100
+            );
+            if (!isIdentityWhiteGradientObj(mode, top, bot)) {
+              return { gradient: mode, gradientTop: top, gradientBottom: bot };
+            }
+            return { gradient: 0, gradientTop: white, gradientBottom: white };
+          }
+          if (el && (el.classList.contains('px-has-grad') || el.classList.contains('px-img-grad'))) {
+            const rawGrad =
+              (el.style && el.style.getPropertyValue('--px-grad-bg')) ||
+              (cs && cs.getPropertyValue('--px-grad-bg')) ||
+              '';
+            const parsed = parseCssLinearGradient(rawGrad);
+            if (parsed && !isIdentityWhiteGradientObj(parsed.gradient, parsed.gradientTop, parsed.gradientBottom)) {
+              return parsed;
+            }
+          }
+          return { gradient: 0, gradientTop: white, gradientBottom: white };
+        }
+
         function extractCssUrl(val) {
           if (!val || val === 'none') return null;
           const m = /url\((['"]?)(.*?)\1\)/.exec(val);
@@ -1015,10 +1181,13 @@ async function main() {
 
         function resolveLabelEditAndStyle(el, cs, cPath) {
           const elemKids = Array.from(el.children).filter(c => !isInternalOverlay(c));
+          const hasDirectText = Array.from(el.childNodes).some(
+            n => n.nodeType === 3 && n.textContent && n.textContent.trim().length > 0
+          );
           const INLINE_TAGS = new Set(['SPAN', 'STRONG', 'EM', 'B', 'I', 'SMALL', 'U']);
           const innerEl =
             elemKids.find(c => c.classList && c.classList.contains('px-cl-text-inner')) ||
-            (elemKids.length === 1 && INLINE_TAGS.has(elemKids[0].tagName) ? elemKids[0] : null);
+            (!hasDirectText && elemKids.length === 1 && INLINE_TAGS.has(elemKids[0].tagName) ? elemKids[0] : null);
           const outerEdit = (cPath && labelEdits[cPath]) || null;
           let innerEdit = null;
           if (innerEl) {
@@ -1035,18 +1204,130 @@ async function main() {
           return { lblEdit: mergedEdit, styleEl, styleCs, innerEl };
         }
 
+        function applyCssTextTransform(str, transform) {
+          if (!str) return '';
+          const t = String(transform || '').toLowerCase();
+          if (t === 'uppercase') return str.toUpperCase();
+          if (t === 'lowercase') return str.toLowerCase();
+          if (t === 'capitalize') return str.replace(/\b\w/g, ch => ch.toUpperCase());
+          return str;
+        }
+
+        function extractRichTextValue(el, styleEl, baseColorHex, baseBold, baseItalic, baseUnderline, hasExplicitColor) {
+          const plainFallback = () => {
+            const raw = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            return raw.length > 0 ? raw : ' ';
+          };
+          if (hasExplicitColor) return plainFallback();
+          const elemKids = Array.from(el.children).filter(c => !isInternalOverlay(c));
+          if (elemKids.length === 0) return plainFallback();
+          if (styleEl && styleEl !== el && styleEl.classList && styleEl.classList.contains('px-cl-text-inner')) {
+            return plainFallback();
+          }
+
+          let out = '';
+          let usedTags = false;
+          const INLINE_TAGS = new Set(['SPAN', 'STRONG', 'EM', 'B', 'I', 'SMALL', 'U']);
+
+          function appendChunk(text) {
+            if (!text) return;
+            if (text === ' ' && (out === '' || /\s$/.test(out))) return;
+            if (out.endsWith(' ') && text.startsWith(' ')) {
+              out += text.slice(1);
+            } else {
+              out += text;
+            }
+          }
+
+          function walkTextNodes(node, parentCs, inheritedHex, inheritedBold, inheritedItalic, inheritedUnderline) {
+            if (!node) return;
+            if (node.nodeType === 3) {
+              const collapsed = String(node.textContent || '').replace(/\s+/g, ' ');
+              const transformed = applyCssTextTransform(collapsed, parentCs && parentCs.textTransform);
+              appendChunk(transformed);
+              return;
+            }
+            if (node.nodeType !== 1 || isInternalOverlay(node)) return;
+            const ncs = getComputedStyle(node);
+            if (ncs.display === 'none' || ncs.visibility === 'hidden') return;
+            if (!INLINE_TAGS.has(node.tagName)) {
+              const rawChild = applyCssTextTransform(
+                String(node.innerText || node.textContent || '').replace(/\s+/g, ' '),
+                ncs.textTransform
+              );
+              appendChunk(rawChild);
+              return;
+            }
+
+            const ml = parseFloat(ncs.marginLeft || '0') || 0;
+            const mr = parseFloat(ncs.marginRight || '0') || 0;
+            if (ml >= 3 && out !== '' && !/\s$/.test(out)) {
+              out += ' ';
+            }
+
+            const nHex = rgbToHexAndAlpha(ncs.color).hex;
+            const fw = ncs.fontWeight || '400';
+            const nBold = fw === 'bold' || fw === 'bolder' || parseInt(fw, 10) >= 600;
+            const nItalic = ncs.fontStyle === 'italic' || ncs.fontStyle === 'oblique';
+            const nUnderline = (ncs.textDecorationLine || ncs.textDecoration || '').includes('underline');
+
+            const addColor = nHex !== inheritedHex;
+            const addBold = nBold && !inheritedBold;
+            const addItalic = nItalic && !inheritedItalic;
+            const addUnderline = nUnderline && !inheritedUnderline;
+
+            const prevOut = out;
+            out = '';
+            for (const ch of node.childNodes) {
+              walkTextNodes(ch, ncs, nHex, nBold, nItalic, nUnderline);
+            }
+            let seg = out;
+            out = prevOut;
+
+            if (seg.trim().length > 0) {
+              let wrapped = seg;
+              if (addUnderline) {
+                wrapped = `[u]${wrapped}[/u]`;
+                usedTags = true;
+              }
+              if (addItalic) {
+                wrapped = `[i]${wrapped}[/i]`;
+                usedTags = true;
+              }
+              if (addBold) {
+                wrapped = `[b]${wrapped}[/b]`;
+                usedTags = true;
+              }
+              if (addColor) {
+                wrapped = `[${nHex.slice(1)}]${wrapped}[-]`;
+                usedTags = true;
+              }
+              appendChunk(wrapped);
+            } else {
+              appendChunk(seg);
+            }
+
+            if (mr >= 3 && out !== '' && !/\s$/.test(out)) {
+              out += ' ';
+            }
+          }
+
+          const rootCs = getComputedStyle(el);
+          for (const ch of el.childNodes) {
+            walkTextNodes(ch, rootCs, baseColorHex, baseBold, baseItalic, baseUnderline);
+          }
+          const finalVal = out.trim();
+          if (!usedTags || !finalVal) return plainFallback();
+          return finalVal;
+        }
+
         function extractTextProperties(el, cs, cPath) {
           const { lblEdit, styleEl, styleCs } = resolveLabelEditAndStyle(el, cs, cPath);
-          const rawText = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-          const value = rawText.length > 0 ? rawText : ' ';
 
           const fontSize = Math.max(
             1,
             Math.round(Number(lblEdit.fontSize) || parseFloat(styleCs.fontSize || cs.fontSize || '24') || 24)
           );
-          const color = lblEdit.color
-            ? lblEdit.color.toUpperCase()
-            : rgbToHexAndAlpha(styleCs.color || cs.color).hex;
 
           const fw = styleCs.fontWeight || cs.fontWeight || '400';
           const isBold =
@@ -1056,7 +1337,8 @@ async function main() {
           const isItalic =
             lblEdit.italic !== undefined
               ? Boolean(lblEdit.italic)
-              : (styleCs.fontStyle || cs.fontStyle) === 'italic';
+              : (styleCs.fontStyle || cs.fontStyle) === 'italic' ||
+                (styleCs.fontStyle || cs.fontStyle) === 'oblique';
           const isUnderline =
             lblEdit.underline !== undefined
               ? Boolean(lblEdit.underline)
@@ -1072,18 +1354,152 @@ async function main() {
           }
           const alignV = lblEdit.alignV || 'middle';
 
-          const hasCssShadow = Boolean(
-            (styleCs.textShadow && styleCs.textShadow !== 'none') || (cs.textShadow && cs.textShadow !== 'none')
-          );
+          let lineSpacing = 0;
+          if (typeof lblEdit.lineSpacing === 'number' && Number.isFinite(lblEdit.lineSpacing)) {
+            lineSpacing = Math.round(lblEdit.lineSpacing * 100) / 100;
+          } else {
+            const rawLh = (styleEl.style && styleEl.style.lineHeight) || (el.style && el.style.lineHeight) || '';
+            const lhm = String(rawLh).match(/calc\(\s*1\.2em\s*([+-])\s*([\d.]+)px\s*\)/i);
+            if (lhm) {
+              const mag = parseFloat(lhm[2]) || 0;
+              lineSpacing = lhm[1] === '-' ? -mag : mag;
+            }
+          }
+
+          const rawShadow =
+            (styleCs.textShadow && styleCs.textShadow !== 'none' ? styleCs.textShadow : '') ||
+            (cs.textShadow && cs.textShadow !== 'none' ? cs.textShadow : '');
+          const shadowParts = rawShadow ? rawShadow.split(/,(?![^(]*\))/) : [];
           const hasOutlineClass =
             el.classList.contains('px-text-outline') ||
             el.classList.contains('px-text-outline-lg') ||
             styleEl.classList.contains('px-text-outline') ||
             styleEl.classList.contains('px-text-outline-lg');
-          const outline =
-            lblEdit.outline !== undefined ? Boolean(lblEdit.outline) : Boolean(hasOutlineClass || hasCssShadow);
-          const shadow =
-            lblEdit.shadow !== undefined ? Boolean(lblEdit.shadow) : Boolean(hasCssShadow || hasOutlineClass);
+          const strokeWidth = Math.max(
+            parseFloat(styleCs.webkitTextStrokeWidth || '0') || 0,
+            parseFloat(cs.webkitTextStrokeWidth || '0') || 0
+          );
+          const hasCssStroke = strokeWidth > 0.05;
+          const inferredOutline = hasOutlineClass || hasCssStroke || shadowParts.length >= 4;
+          const inferredShadow = !inferredOutline && shadowParts.length >= 1;
+
+          const outline = lblEdit.outline !== undefined ? Boolean(lblEdit.outline) : inferredOutline;
+          const shadow = lblEdit.shadow !== undefined ? Boolean(lblEdit.shadow) : inferredShadow;
+
+          let parsedShadowColor = '#000000';
+          let parsedShadowAlpha = 1;
+          if (rawShadow) {
+            const colMatch = rawShadow.match(/rgba?\([^)]+\)|#[0-9a-fA-F]{3,8}/);
+            if (colMatch) {
+              const parsed = rgbToHexAndAlpha(colMatch[0]);
+              parsedShadowColor = parsed.hex;
+              parsedShadowAlpha = roundAlpha3(parsed.alpha);
+            }
+          }
+          let parsedStrokeColor = '';
+          if (hasCssStroke) {
+            const sc = styleCs.webkitTextStrokeColor || cs.webkitTextStrokeColor || '';
+            if (sc) parsedStrokeColor = rgbToHexAndAlpha(sc).hex;
+          }
+
+          const outlineColor = (
+            lblEdit.outlineColor ||
+            parsedStrokeColor ||
+            (inferredOutline ? parsedShadowColor : '#000000')
+          ).toUpperCase();
+          const outlineAlpha = roundAlpha3(
+            lblEdit.outlineAlpha !== undefined
+              ? Number(lblEdit.outlineAlpha)
+              : inferredOutline
+              ? parsedShadowAlpha
+              : 1
+          );
+          const rawOutlineW =
+            lblEdit.outlineWidth !== undefined
+              ? Number(lblEdit.outlineWidth)
+              : lblEdit.outlineOffset !== undefined
+              ? Number(lblEdit.outlineOffset)
+              : hasCssStroke
+              ? strokeWidth
+              : styleEl.classList.contains('px-text-outline-lg') || el.classList.contains('px-text-outline-lg')
+              ? 2
+              : 1;
+          const outlineWidth = Math.max(0, Math.min(5, Number.isFinite(rawOutlineW) ? rawOutlineW : 1));
+
+          const shadowColor = (lblEdit.shadowColor || (!inferredOutline ? parsedShadowColor : '#000000')).toUpperCase();
+
+          // Gradient extraction (Priority: labelEdits -> .px-label-gradient -> CSS background-clip:text)
+          const white = { r: 255, g: 255, b: 255, a: 1 };
+          let gradient = 0;
+          let gradientTop = white;
+          let gradientBottom = white;
+          let fromCssBgClipGradient = false;
+
+          if (lblEdit.gradient !== undefined) {
+            const mode = Math.max(0, Math.min(3, Number(lblEdit.gradient) || 0));
+            const topObj = hexAlphaToRgbaObj(
+              lblEdit.gradientTop || '#FFFFFF',
+              (lblEdit.gradientTopAlpha !== undefined ? Number(lblEdit.gradientTopAlpha) : 100) / 100
+            );
+            const botObj = hexAlphaToRgbaObj(
+              lblEdit.gradientBottom || '#FFFFFF',
+              (lblEdit.gradientBottomAlpha !== undefined ? Number(lblEdit.gradientBottomAlpha) : 100) / 100
+            );
+            if (!isIdentityWhiteGradientObj(mode, topObj, botObj)) {
+              gradient = mode;
+              gradientTop = topObj;
+              gradientBottom = botObj;
+            }
+          } else if (el.classList.contains('px-label-gradient') || styleEl.classList.contains('px-label-gradient')) {
+            const rawLblGrad =
+              (styleEl.style && styleEl.style.getPropertyValue('--px-label-grad-bg')) ||
+              (el.style && el.style.getPropertyValue('--px-label-grad-bg')) ||
+              (styleCs && styleCs.getPropertyValue('--px-label-grad-bg')) ||
+              (cs && cs.getPropertyValue('--px-label-grad-bg')) ||
+              '';
+            const parsed = parseCssLinearGradient(rawLblGrad);
+            if (parsed && !isIdentityWhiteGradientObj(parsed.gradient, parsed.gradientTop, parsed.gradientBottom)) {
+              gradient = parsed.gradient;
+              gradientTop = parsed.gradientTop;
+              gradientBottom = parsed.gradientBottom;
+            }
+          } else {
+            const hasBgClipText =
+              styleCs.backgroundClip === 'text' ||
+              styleCs.webkitBackgroundClip === 'text' ||
+              cs.backgroundClip === 'text' ||
+              cs.webkitBackgroundClip === 'text';
+            const bgImg =
+              (styleCs.backgroundImage && styleCs.backgroundImage.includes('linear-gradient(')
+                ? styleCs.backgroundImage
+                : '') ||
+              (cs.backgroundImage && cs.backgroundImage.includes('linear-gradient(') ? cs.backgroundImage : '');
+            if (hasBgClipText && bgImg) {
+              const parsed = parseCssLinearGradient(bgImg);
+              if (parsed && !isIdentityWhiteGradientObj(parsed.gradient, parsed.gradientTop, parsed.gradientBottom)) {
+                gradient = parsed.gradient;
+                gradientTop = parsed.gradientTop;
+                gradientBottom = parsed.gradientBottom;
+                fromCssBgClipGradient = true;
+              }
+            }
+          }
+
+          let color = lblEdit.color
+            ? lblEdit.color.toUpperCase()
+            : fromCssBgClipGradient
+            ? '#FFFFFF'
+            : rgbToHexAndAlpha(styleCs.color || cs.color).hex;
+
+          const value = extractRichTextValue(
+            el,
+            styleEl,
+            color,
+            isBold,
+            isItalic,
+            isUnderline,
+            Boolean(lblEdit.color || fromCssBgClipGradient)
+          );
 
           return {
             value,
@@ -1091,19 +1507,23 @@ async function main() {
             fontSize,
             color,
             alignment: { h: alignH, v: alignV },
+            lineSpacing,
             bold: isBold,
             italic: isItalic,
             underline: isUnderline,
             outline,
-            outlineColor: (lblEdit.outlineColor || '#000000').toUpperCase(),
-            outlineAlpha: lblEdit.outlineAlpha !== undefined ? Number(lblEdit.outlineAlpha) : 1,
-            outlineWidth: lblEdit.outlineWidth !== undefined ? Number(lblEdit.outlineWidth) : 1,
+            outlineColor,
+            outlineAlpha,
+            outlineWidth,
             shadow,
-            shadowColor: (lblEdit.shadowColor || '#000000').toUpperCase(),
+            shadowColor,
             shadowOffset: Array.isArray(lblEdit.shadowOffset)
               ? { x: Number(lblEdit.shadowOffset[0]) || 1, y: Number(lblEdit.shadowOffset[1]) || 1 }
               : { x: 1, y: 1 },
             overflow: typeof lblEdit.overflow === 'number' ? lblEdit.overflow : 0,
+            gradient,
+            gradientTop,
+            gradientBottom,
           };
         }
 
@@ -1161,20 +1581,6 @@ async function main() {
           const elRect = measureUnrotatedRect(el, cs, cssDecomp);
           const cPath = getCanvasPath(el);
 
-          // Check for unsupported CSS features to report as advisory warnings
-          if (
-            cs.backgroundImage &&
-            cs.backgroundImage.includes('gradient(') &&
-            !el.classList.contains('px-label-gradient') &&
-            !el.hasAttribute('data-slice-id')
-          ) {
-            warnings.push({
-              type: 'unsupported-css-gradient',
-              selector: cleanEntityName(el),
-              message: `Element "${cleanEntityName(el)}" uses a CSS gradient without a sprite texture.`,
-            });
-          }
-
           const sourceEntityId = (el.getAttribute('data-craftland-id') || '').trim() || null;
           const sourceEntityType = (el.getAttribute('data-craftland-type') || '').trim() || null;
           const activeSelf = isCraftlandActive(el);
@@ -1187,6 +1593,23 @@ async function main() {
             sourceEntityType === 'UIButtonEntity';
           const isText = isCompositeInlineTextElement(el);
           const spriteInfo = !isText ? resolveElementSpriteInfo(el, cs, cPath) : null;
+
+          // Check for unsupported CSS features to report as advisory warnings
+          const isBgClipTextGradient =
+            isText && (cs.backgroundClip === 'text' || cs.webkitBackgroundClip === 'text');
+          if (
+            cs.backgroundImage &&
+            cs.backgroundImage.includes('gradient(') &&
+            !el.classList.contains('px-label-gradient') &&
+            !isBgClipTextGradient &&
+            !el.hasAttribute('data-slice-id')
+          ) {
+            warnings.push({
+              type: 'unsupported-css-gradient',
+              selector: cleanEntityName(el),
+              message: `Element "${cleanEntityName(el)}" uses a CSS gradient without a sprite texture.`,
+            });
+          }
 
           if (isPassThroughWrapper(el, spriteInfo, isText, isBtn)) {
             const kids = Array.from(el.children);
@@ -1284,6 +1707,7 @@ async function main() {
           const { colorHex, alphaPct } = resolveTintAndAlpha(el, cs, spriteInfo, cPath);
           const fillType = spriteInfo ? resolveFillType(el, cs, spriteInfo, cPath, elRect) : 0;
           const imgEdit = imageEdits[cPath] || {};
+          const gradInfo = extractWidgetGradient(el, cs, imgEdit);
 
           if (isBtn) {
             const domFlipX =
@@ -1339,6 +1763,9 @@ async function main() {
                   : { top: 0, right: 0, bottom: 0, left: 0 },
                 catalogSlice9: btnSp.nativeSlice9 ? [...btnSp.nativeSlice9] : null,
                 disableCollider: Boolean(imgEdit.passthrough || el.classList.contains('px-btn-passthrough')),
+                gradient: gradInfo.gradient,
+                gradientTop: gradInfo.gradientTop,
+                gradientBottom: gradInfo.gradientBottom,
               },
             });
 
@@ -1418,6 +1845,9 @@ async function main() {
                     ? imgEdit.flipY
                     : Boolean(domFlipY) !== Boolean(cssDecomp.cssFlipY),
               },
+              gradient: gradInfo.gradient,
+              gradientTop: gradInfo.gradientTop,
+              gradientBottom: gradInfo.gradientBottom,
             };
 
             // Alpha-cascade safety: if background has alpha < 100 and also has child entities,
