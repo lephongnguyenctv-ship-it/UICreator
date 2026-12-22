@@ -580,9 +580,14 @@
   function getButtonSpriteTargetEl(el) {
     if (!el || el.nodeType !== 1) return null;
     if (
+      el.hasAttribute('data-slice-id') ||
       el.classList.contains('px-9slice') ||
       el.classList.contains('px-btn-square') ||
       el.classList.contains('px-sprite-box') ||
+      el.classList.contains('px-img-simple') ||
+      el.classList.contains('px-img-fit') ||
+      el.classList.contains('px-img-tiled') ||
+      el.classList.contains('px-img-filled') ||
       el.tagName === 'IMG'
     ) {
       return el;

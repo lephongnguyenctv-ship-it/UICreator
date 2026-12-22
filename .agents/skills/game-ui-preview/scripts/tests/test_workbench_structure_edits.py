@@ -1420,6 +1420,189 @@ console.log(JSON.stringify({ errors, res }));
             self.assertEqual(btn["gradientTop"], {"r": 255, "g": 235, "b": 77, "a": 1})
             self.assertEqual(btn["gradientBottom"], {"r": 255, "g": 146, "b": 0, "a": 1})
 
+    def test_button_child_sprite_auto_hoist_and_fallback_warning(self) -> None:
+        templates_dir = _SCRIPTS_DIR.parent / "templates"
+        extractor_script = _SCRIPTS_DIR / "extract_craftland_plan.mjs"
+        pw_dir = _REPO_ROOT / "node_modules" / "playwright"
+        if not pw_dir.is_dir():
+            self.skipTest("node_modules/playwright not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            catalog_dir = root / "previews" / "_catalog"
+            catalog_dir.mkdir(parents=True)
+            Image.new("RGBA", (32, 32), (255, 255, 255, 255)).save(catalog_dir / "btn_bg.png")
+            Image.new("RGBA", (32, 32), (255, 255, 255, 255)).save(catalog_dir / "icon_sprite.png")
+            (catalog_dir / "catalog-data.js").write_text(
+                "window.SPRITE_CATALOG = "
+                + json.dumps(
+                    {
+                        "slices": {
+                            "btn_bg": {
+                                "id": "btn_bg",
+                                "file": "btn_bg.png",
+                                "width": 32,
+                                "height": 32,
+                                "slice_9": [6, 6, 6, 6],
+                            },
+                            "icon_sprite": {
+                                "id": "icon_sprite",
+                                "file": "icon_sprite.png",
+                                "width": 32,
+                                "height": 32,
+                                "slice_9": None,
+                            },
+                        }
+                    }
+                )
+                + ";\n",
+                encoding="utf-8",
+            )
+            (catalog_dir / "previews-data.js").write_text("window.PIXEL_PREVIEWS = [];\n", encoding="utf-8")
+
+            slug_dir = root / "previews" / "btn-hoist-demo"
+            slug_dir.mkdir(parents=True)
+            shutil.copy2(templates_dir / "pixel-ui-kit.css", slug_dir / "pixel-ui-kit.css")
+            shutil.copy2(templates_dir / "pixel-ui-kit.js", slug_dir / "pixel-ui-kit.js")
+            (slug_dir / "ui-edits.js").write_text(
+                'window.PIXELUI_EDITS = window.PIXELUI_EDITS || {};\n',
+                encoding="utf-8",
+            )
+
+            page_path = slug_dir / "index.html"
+            page_path.write_text(
+                """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="./pixel-ui-kit.css">
+  <style>
+    #game-canvas { position: relative; width: 1500px; height: 750px; }
+    .root-view { position: absolute; left: 0; top: 0; width: 1500px; height: 750px; }
+    .b-img { position: absolute; left: 40px; top: 40px; width: 64px; height: 64px; }
+    .b-img > img { width: 100%; height: 100%; display: block; }
+    .b-bg-lbl { position: absolute; left: 160px; top: 40px; width: 180px; height: 64px; }
+    .b-bg-lbl > .bg-layer { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .b-bg-lbl > .lbl-layer { position: relative; z-index: 2; font-size: 24px; color: #FFFFFF; }
+    .b-comp { position: absolute; left: 400px; top: 40px; width: 180px; height: 64px; }
+    .b-comp > img { width: 28px; height: 28px; }
+    .b-hit { position: absolute; left: 640px; top: 40px; width: 80px; height: 80px; display: flex; align-items: center; justify-content: center; }
+    .b-hit > img { width: 34px; height: 34px; }
+    .b-imp { position: absolute; left: 780px; top: 40px; width: 64px; height: 64px; }
+    .b-imp > img { width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body data-catalog-base="../_catalog/" data-default-mode="final" data-ui-profile="craftland" data-default-res="1500x750">
+  <main class="workbench-stage">
+    <div id="game-canvas" style="position:relative;width:1500px;height:750px;">
+      <div class="root-view" data-ui-view="main" data-craftland-name="MainView">
+        <button type="button" class="px-btn b-img" data-craftland-name="HoistImgBtn">
+          <img class="px-icon px-img-fit" data-slice-id="icon_sprite" data-craftland-name="HoistImgChild" alt="">
+        </button>
+
+        <button type="button" class="px-btn b-bg-lbl" data-craftland-name="HoistBgLabelBtn">
+          <div class="px-sprite-box bg-layer" data-slice-id="btn_bg" data-craftland-name="BgChild"></div>
+          <span class="lbl-layer" data-craftland-name="BtnLabelTxt">PLAY</span>
+        </button>
+
+        <button type="button" class="px-btn px-9slice px-9slice--hd b-comp" data-slice-id="btn_bg" data-slice-9="6,6,6,6" data-craftland-name="CompositeBtn">
+          <img class="px-icon" data-slice-id="icon_sprite" data-craftland-name="CompositeIcon" alt="">
+        </button>
+
+        <button type="button" class="px-btn b-hit" data-craftland-name="HitAreaBtn">
+          <img class="px-icon" data-slice-id="icon_sprite" data-craftland-name="SmallIcon" alt="">
+        </button>
+
+        <button type="button" class="px-btn b-imp" data-craftland-id="btn1" data-craftland-type="UIButtonEntity" data-craftland-name="ImportedBtn">
+          <img class="px-icon" data-slice-id="icon_sprite" data-craftland-id="img1" data-craftland-type="UIImageEntity" data-craftland-name="ImportedChildImg" alt="">
+        </button>
+      </div>
+    </div>
+  </main>
+  <script src="../_catalog/catalog-data.js"></script>
+  <script src="../_catalog/previews-data.js"></script>
+  <script src="./ui-edits.js"></script>
+  <script src="./pixel-ui-kit.js"></script>
+</body>
+</html>
+""",
+                encoding="utf-8",
+            )
+
+            plan_path = root / "plan.json"
+            env = os.environ.copy()
+            env["NODE_PATH"] = str(_REPO_ROOT / "node_modules")
+            proc = subprocess.run(
+                [
+                    "node",
+                    str(extractor_script),
+                    "--page",
+                    str(page_path),
+                    "--view",
+                    "main",
+                    "--width",
+                    "1500",
+                    "--height",
+                    "750",
+                    "--out",
+                    str(plan_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"extract_craftland_plan.mjs failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            entities = plan["entities"]
+            by_name = {ent["name"]: ent for ent in entities}
+            warnings = plan.get("warnings") or []
+
+            def children_of(name: str) -> list[dict]:
+                pid = by_name[name]["id"]
+                return [e for e in entities if e.get("parentId") == pid]
+
+            # 1. Full-bleed child <img> auto-hoisted onto UIButtonEntity
+            self.assertEqual(by_name["HoistImgBtn"]["button"]["sliceId"], "icon_sprite")
+            self.assertEqual(by_name["HoistImgBtn"]["button"]["fillType"], 5)
+            self.assertEqual(children_of("HoistImgBtn"), [])
+            self.assertNotIn("HoistImgChild", by_name)
+
+            # 2. Full-bleed background <div> + sibling <span> auto-hoists bg and keeps label
+            self.assertEqual(by_name["HoistBgLabelBtn"]["button"]["sliceId"], "btn_bg")
+            bg_lbl_kids = children_of("HoistBgLabelBtn")
+            self.assertEqual(len(bg_lbl_kids), 1)
+            self.assertEqual(bg_lbl_kids[0]["entityType"], "UITextEntity")
+            self.assertEqual(bg_lbl_kids[0]["name"], "BtnLabelTxt")
+            self.assertNotIn("BgChild", by_name)
+
+            # 3. Composite button preserves both button sprite and child image without warning
+            self.assertEqual(by_name["CompositeBtn"]["button"]["sliceId"], "btn_bg")
+            comp_kids = children_of("CompositeBtn")
+            self.assertEqual(len(comp_kids), 1)
+            self.assertEqual(comp_kids[0]["entityType"], "UIImageEntity")
+            self.assertEqual(comp_kids[0]["image"]["sliceId"], "icon_sprite")
+
+            # 4. Smaller centered icon inside larger sprite-less button is NOT hoisted and emits warning
+            self.assertEqual(by_name["HitAreaBtn"]["button"]["sliceId"], "ws_t_34_m_ws_icon_square")
+            hit_kids = children_of("HitAreaBtn")
+            self.assertEqual(len(hit_kids), 1)
+            self.assertEqual(hit_kids[0]["entityType"], "UIImageEntity")
+            self.assertEqual(hit_kids[0]["image"]["sliceId"], "icon_sprite")
+
+            # 5. Imported button with imported child is NOT hoisted
+            self.assertEqual(by_name["ImportedBtn"]["button"]["sliceId"], "ws_t_34_m_ws_icon_square")
+            imp_kids = children_of("ImportedBtn")
+            self.assertEqual(len(imp_kids), 1)
+            self.assertEqual(imp_kids[0]["sourceEntityId"], "img1")
+
+            fallback_warn_selectors = [
+                w.get("selector") for w in warnings if w.get("type") == "button-fallback-with-child-image"
+            ]
+            self.assertEqual(fallback_warn_selectors, ["HitAreaBtn"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1727,12 +1727,134 @@ async function main() {
                 message: `Button "${name}" uses single-axis sprite flip, which Craftland UIButtonEntity MCP schema does not expose (use UIImageEntity for flipped sprites or 180deg rotation for both-axis flip).`,
               });
             }
-            const btnSp = spriteInfo || {
-              sliceId: 'ws_t_34_m_ws_icon_square',
-              fileId: 'b063b0439839b3d97a8fd2aa6a57ef8b',
-              assetPath: 'lib://fftextures/WorkshopIconLibrary/T_34_M_WS_ICON_SQUARE.png',
-              slice9: null,
-            };
+
+            let hoistChild = null;
+            let hoistData = null;
+            let hasRealChildSprite = false;
+            if (!spriteInfo && !sourceEntityId) {
+              const fullBleedHoistCandidates = [];
+              for (let i = 0; i < visibleKids.length; i++) {
+                const child = visibleKids[i];
+                const childCs = getComputedStyle(child);
+                const childCssDecomp = decomposeCss2dTransform(child, childCs);
+                const childRect = measureUnrotatedRect(child, childCs, childCssDecomp);
+                const childPath = getCanvasPath(child);
+                const childSprite = resolveElementSpriteInfo(child, childCs, childPath);
+                if (!childSprite || childSprite.category === 'solid-color') continue;
+                hasRealChildSprite = true;
+
+                const isFullBleedMatch =
+                  Math.abs(childRect.left - elRect.left) <= 2.5 &&
+                  Math.abs(childRect.top - elRect.top) <= 2.5 &&
+                  Math.abs(childRect.width - elRect.width) <= 4 &&
+                  Math.abs(childRect.height - elRect.height) <= 4;
+                if (!isFullBleedMatch) continue;
+
+                const childVisibleKids = Array.from(child.children).filter(c => !shouldSkipElement(c));
+                const childImgEdit = imageEdits[childPath] || {};
+                const childDomFlipX =
+                  child.classList.contains('px-flip-active') &&
+                  (child.style.getPropertyValue('--px-flip-x') || childCs.getPropertyValue('--px-flip-x') || '').trim() === '-1';
+                const childDomFlipY =
+                  child.classList.contains('px-flip-active') &&
+                  (child.style.getPropertyValue('--px-flip-y') || childCs.getPropertyValue('--px-flip-y') || '').trim() === '-1';
+                const effChildFlipX =
+                  typeof childImgEdit.flipX === 'boolean'
+                    ? childImgEdit.flipX
+                    : Boolean(childDomFlipX) !== Boolean(childCssDecomp.cssFlipX);
+                const effChildFlipY =
+                  typeof childImgEdit.flipY === 'boolean'
+                    ? childImgEdit.flipY
+                    : Boolean(childDomFlipY) !== Boolean(childCssDecomp.cssFlipY);
+                const childFillType = resolveFillType(child, childCs, childSprite, childPath, childRect);
+                const childTint = resolveTintAndAlpha(child, childCs, childSprite, childPath);
+                const childTfEdit = transformEdits[childPath];
+                const childHasRotation =
+                  Math.abs(childCssDecomp.cssRotateDeg) >= 0.5 ||
+                  Boolean(childTfEdit && Number(childTfEdit.rotate));
+                const childCenterInvisible = Boolean(
+                  childImgEdit.centerInvisible || child.classList.contains('px-9slice-no-center')
+                );
+                const isSafeLeafSprite =
+                  !child.hasAttribute('data-craftland-id') &&
+                  child.getAttribute('data-craftland-unsupported') !== 'true' &&
+                  child.tagName !== 'BUTTON' &&
+                  !child.classList.contains('px-btn') &&
+                  !child.classList.contains('px-btn-square') &&
+                  child.getAttribute('role') !== 'button' &&
+                  !isCompositeInlineTextElement(child) &&
+                  childVisibleKids.length === 0 &&
+                  isCraftlandActive(child) === activeSelf &&
+                  !childHasRotation &&
+                  effChildFlipX === effChildFlipY &&
+                  !childCssDecomp.cssFlipX &&
+                  !childCssDecomp.cssFlipY &&
+                  !childCenterInvisible &&
+                  childFillType !== 3 &&
+                  !(childTint.alphaPct < 100 && visibleKids.length > 1);
+
+                fullBleedHoistCandidates.push({
+                  idx: i,
+                  child,
+                  childCs,
+                  childSprite,
+                  childFillType,
+                  childTint,
+                  childImgEdit,
+                  isSafeLeafSprite,
+                });
+              }
+
+              if (
+                fullBleedHoistCandidates.length === 1 &&
+                fullBleedHoistCandidates[0].idx === 0 &&
+                fullBleedHoistCandidates[0].isSafeLeafSprite
+              ) {
+                hoistData = fullBleedHoistCandidates[0];
+                hoistChild = hoistData.child;
+              } else if (hasRealChildSprite) {
+                warnings.push({
+                  type: 'button-fallback-with-child-image',
+                  selector: name,
+                  message: `Button "${name}" has no sprite of its own (fell back to T_34_M_WS_ICON_SQUARE.png) while wrapping a child image. Put data-slice-id directly on <button class="px-btn ..."> unless the child is intentionally smaller/flipped or part of a composite button.`,
+                });
+              }
+            }
+
+            const btnSp =
+              spriteInfo ||
+              (hoistData && hoistData.childSprite) || {
+                sliceId: 'ws_t_34_m_ws_icon_square',
+                fileId: 'b063b0439839b3d97a8fd2aa6a57ef8b',
+                assetPath: 'lib://fftextures/WorkshopIconLibrary/T_34_M_WS_ICON_SQUARE.png',
+                slice9: null,
+              };
+            const effFillType = hoistData ? hoistData.childFillType : fillType;
+            const effColorHex = hoistData
+              ? colorHex !== '#FFFFFF'
+                ? colorHex
+                : hoistData.childTint.colorHex
+              : colorHex;
+            const effAlphaPct = hoistData
+              ? Math.round((alphaPct * hoistData.childTint.alphaPct) / 100)
+              : alphaPct;
+            const effPressed = (
+              imgEdit.pressedColor ||
+              (hoistData && hoistData.childImgEdit.pressedColor) ||
+              '#C5C5C5'
+            ).toUpperCase();
+            const effDisabled = (
+              imgEdit.disableColor ||
+              (hoistData && hoistData.childImgEdit.disableColor) ||
+              '#808080'
+            ).toUpperCase();
+            const effGradInfo =
+              gradInfo.gradient > 0
+                ? gradInfo
+                : hoistData
+                ? extractWidgetGradient(hoistData.child, hoistData.childCs, hoistData.childImgEdit)
+                : gradInfo;
+
             rawEntities.push({
               key: nodeKey,
               parentKey,
@@ -1742,17 +1864,17 @@ async function main() {
               sourceEntityType,
               activeSelf,
               priority,
-              alpha: alphaPct,
+              alpha: effAlphaPct,
               transform,
               button: {
                 sliceId: btnSp.sliceId || null,
                 fileId: btnSp.fileId || null,
                 assetPath: btnSp.assetPath || null,
-                normal: colorHex,
-                highlight: colorHex,
-                pressed: (imgEdit.pressedColor || '#C5C5C5').toUpperCase(),
-                disabled: (imgEdit.disableColor || '#808080').toUpperCase(),
-                fillType,
+                normal: effColorHex,
+                highlight: effColorHex,
+                pressed: effPressed,
+                disabled: effDisabled,
+                fillType: effFillType,
                 slicedBorder: btnSp.slice9
                   ? {
                       top: btnSp.slice9[0],
@@ -1763,11 +1885,13 @@ async function main() {
                   : { top: 0, right: 0, bottom: 0, left: 0 },
                 catalogSlice9: btnSp.nativeSlice9 ? [...btnSp.nativeSlice9] : null,
                 disableCollider: Boolean(imgEdit.passthrough || el.classList.contains('px-btn-passthrough')),
-                gradient: gradInfo.gradient,
-                gradientTop: gradInfo.gradientTop,
-                gradientBottom: gradInfo.gradientBottom,
+                gradient: effGradInfo.gradient,
+                gradientTop: effGradInfo.gradientTop,
+                gradientBottom: effGradInfo.gradientBottom,
               },
             });
+
+            const remainingKids = hoistChild ? visibleKids.filter(k => k !== hoistChild) : visibleKids;
 
             // If button itself has direct text and no child elements, emit a child UITextEntity
             const directText = Array.from(el.childNodes)
@@ -1776,7 +1900,7 @@ async function main() {
               .join(' ')
               .replace(/\s+/g, ' ')
               .trim();
-            if (directText && visibleKids.length === 0) {
+            if (directText && remainingKids.length === 0) {
               const lblKey = `${nodeKey}/Label`;
               priorityCounter += 10;
               rawEntities.push({
@@ -1802,8 +1926,8 @@ async function main() {
               });
             }
 
-            for (let i = 0; i < visibleKids.length; i++) {
-              walk(visibleKids[i], nodeKey, elRect, `${domPath}/${visibleKids[i].tagName.toLowerCase()}[${i}]`);
+            for (let i = 0; i < remainingKids.length; i++) {
+              walk(remainingKids[i], nodeKey, elRect, `${domPath}/${remainingKids[i].tagName.toLowerCase()}[${i}]`);
             }
             return;
           }
