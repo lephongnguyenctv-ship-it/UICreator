@@ -53,6 +53,7 @@ if not defined PROJECT_ROOT (
   )
 )
 
+set "SCRIPT=%UICREATOR_DIR%\.agents\skills\game-ui-preview\scripts\slice_sprites.py"
 if "%IS_SUBMODULE%"=="1" goto :update_submodule
 goto :update_standalone
 
@@ -85,7 +86,6 @@ goto :done
 
 :sync_craftland
 echo Re-indexing Craftland sprites and syncing UI Preview Kit...
-set "SCRIPT=%UICREATOR_DIR%\.agents\skills\game-ui-preview\scripts\slice_sprites.py"
 set "EXTRA_INPUT=%UICREATOR_DIR%\assets\WorkshopIconLibrary"
 set "CATALOG_DIR=%PROJECT_ROOT%\Tools\ui-previews\_catalog"
 if exist "%PROJECT_ROOT%\Assets\Sprites" (
@@ -104,6 +104,7 @@ if errorlevel 1 (
 goto :done
 
 :update_standalone
+set "PROJECT_ROOT=%UICREATOR_DIR%"
 echo ============================================================================
 echo   Updating standalone UICreator from origin/main
 echo   Git : %GIT_EXE%
@@ -179,6 +180,12 @@ if exist "%UICREATOR_DIR%\package.json" if not exist "%UICREATOR_DIR%\node_modul
     pushd "%UICREATOR_DIR%"
     call "%UPD_NPM_CMD%" install --no-audit --no-fund --no-package-lock
     popd
+  )
+)
+if exist "%SCRIPT%" if defined PROJECT_ROOT (
+  call :run_py --project-root "%PROJECT_ROOT%" --stop-stale-server --port 17890
+  if errorlevel 1 (
+    rem Non-fatal: Python/uv may not be installed yet or old server may need manual close
   )
 )
 echo.

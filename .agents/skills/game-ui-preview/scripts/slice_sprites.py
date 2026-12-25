@@ -1179,9 +1179,52 @@ def apply_ui_edits_in_place(previews_root: Path, slug: str, edits_payload: dict[
     return normalized
 
 
-def _probe_studio_server(port: int) -> dict[str, Any] | None:
+_STUDIO_POST_ENDPOINTS: tuple[str, ...] = (
+    "/api/save-slice9",
+    "/api/save-ui-edits",
+    "/api/export-craftland-ui",
+    "/api/pick-export-target",
+    "/api/check-export-target",
+    "/api/preview-rewire-diff",
+    "/api/list-craftland-uis",
+    "/api/import-craftland-ui",
+    "/api/delete-ui-previews",
+)
+_STUDIO_SERVER_SCRIPT_NAMES: tuple[str, ...] = (
+    "slice_sprites.py",
+    "build_gallery.py",
+    "export_craftland_ui.py",
+    "import_craftland_ui.py",
+    "craftland_ui_rewire.py",
+)
+
+
+def _compute_studio_server_signature() -> str:
+    """Compute a short deterministic hash of the Studio backend script files."""
+    scripts_dir = Path(__file__).resolve().parent
+    hasher = hashlib.sha256()
+    for name in _STUDIO_SERVER_SCRIPT_NAMES:
+        script_path = scripts_dir / name
+        if script_path.is_file():
+            hasher.update(f"{name}\0".encode("utf-8"))
+            hasher.update(script_path.read_bytes())
+            hasher.update(b"\0")
+    return hasher.hexdigest()[:16]
+
+
+def _is_existing_server_current(existing: dict[str, Any], expected_code_hash: str) -> bool:
+    """Return True only when the running server matches the current code hash and endpoints."""
+    endpoints = existing.get("endpoints")
+    return (
+        existing.get("codeHash") == expected_code_hash
+        and isinstance(endpoints, list)
+        and set(_STUDIO_POST_ENDPOINTS).issubset(set(endpoints))
+    )
+
+
+def _probe_studio_server(port: int, timeout: float = 1.2) -> dict[str, Any] | None:
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=1.2) as resp:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=timeout) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode("utf-8"))
                 if isinstance(data, dict) and data.get("ok"):
@@ -1189,6 +1232,39 @@ def _probe_studio_server(port: int) -> dict[str, Any] | None:
     except (OSError, ValueError, urllib.error.URLError):
         return None
     return None
+
+
+def stop_stale_studio_server(root_dir: Path, port: int = 17890) -> str:
+    """Stop an outdated Studio backend running for root_dir on port without affecting other workspaces."""
+    existing = _probe_studio_server(port, timeout=0.5)
+    if existing is None:
+        return "not_running"
+
+    resolved_root = root_dir.resolve()
+    existing_root = _norm_path_key(existing.get("root", ""))
+    if existing_root != _norm_path_key(str(resolved_root)):
+        return "other_workspace"
+
+    if _is_existing_server_current(existing, _compute_studio_server_signature()):
+        return "current"
+
+    import time as _time
+
+    if _request_studio_server_shutdown(port):
+        for _ in range(25):
+            if _probe_studio_server(port, timeout=0.4) is None:
+                print(
+                    f"[INFO] Stopped outdated Studio backend on port {port}. Run launch_ui_hub.bat to start the updated backend.",
+                    flush=True,
+                )
+                return "stopped"
+            _time.sleep(0.1)
+
+    print(
+        f"[WARN] An older Studio backend is still running on port {port}. Close its terminal window and re-run launch_ui_hub.bat.",
+        flush=True,
+    )
+    return "failed"
 
 
 def _request_studio_server_shutdown(port: int) -> bool:
@@ -1295,28 +1371,35 @@ def create_studio_server(
     build_gallery(previews_root=previews_root, catalog_dir=resolved_catalog, project_root=resolved_root)
     hub_full_url = f"http://127.0.0.1:{port}{hub_url_path}"
 
+    server_code_hash = _compute_studio_server_signature()
     existing = _probe_studio_server(port) if port != 0 else None
     if existing is not None:
         existing_root = _norm_path_key(existing.get("root", ""))
-        if existing_root and existing_root == _norm_path_key(str(resolved_root)):
+        same_root = bool(existing_root and existing_root == _norm_path_key(str(resolved_root)))
+        if same_root and _is_existing_server_current(existing, server_code_hash):
             print(f"Studio save server already listening on http://127.0.0.1:{port} for {resolved_root}", flush=True)
             return None, hub_full_url
-        # A different workspace's Studio server is occupying this port; ask it to shut down cleanly
-        print(
-            f"Port {port} is serving another workspace ({existing.get('root') or existing.get('catalog')}). Switching to {resolved_root}...",
-            flush=True,
-        )
+        if same_root:
+            print(
+                f"Port {port} is running an older Studio backend for {resolved_root}. Restarting with the updated backend...",
+                flush=True,
+            )
+        else:
+            print(
+                f"Port {port} is serving another workspace ({existing.get('root') or existing.get('catalog')}). Switching to {resolved_root}...",
+                flush=True,
+            )
         if _request_studio_server_shutdown(port):
             import time as _time
 
-            for _ in range(20):
-                if _probe_studio_server(port) is None:
+            for _ in range(25):
+                if _probe_studio_server(port, timeout=0.4) is None:
                     break
                 _time.sleep(0.1)
-        else:
-            # Older server without /api/shutdown: fall back to next available port so user never gets a 404
+        if _probe_studio_server(port, timeout=0.4) is not None:
+            # Older server without /api/shutdown or slow exit: fall back to next available port so user never gets a 404
             for candidate_port in range(port + 1, port + 20):
-                if _probe_studio_server(candidate_port) is None:
+                if _probe_studio_server(candidate_port, timeout=0.4) is None:
                     port = candidate_port
                     hub_full_url = f"http://127.0.0.1:{port}{hub_url_path}"
                     break
@@ -1377,6 +1460,8 @@ def create_studio_server(
                         "root": resolved_root.as_posix(),
                         "catalog": catalog_dir.as_posix(),
                         "hub": hub_url_path,
+                        "endpoints": list(_STUDIO_POST_ENDPOINTS),
+                        "codeHash": server_code_hash,
                     },
                 )
                 return
@@ -1488,17 +1573,7 @@ def create_studio_server(
                 self._send_json(200, {"ok": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
-            if req_path not in (
-                "/api/save-slice9",
-                "/api/save-ui-edits",
-                "/api/export-craftland-ui",
-                "/api/pick-export-target",
-                "/api/check-export-target",
-                "/api/preview-rewire-diff",
-                "/api/list-craftland-uis",
-                "/api/import-craftland-ui",
-                "/api/delete-ui-previews",
-            ):
+            if req_path not in _STUDIO_POST_ENDPOINTS:
                 self._send_json(404, {"ok": False, "error": f"Unknown endpoint: {req_path}"})
                 return
 
@@ -2528,6 +2603,11 @@ def main() -> int:
     parser.add_argument("--reslice", action="store_true", help="Force full sheet re-slice after applying --set-slice9.")
     parser.add_argument("--sync-sources", action="store_true", help="Resolve all manifest source_file paths to real existing files on disk.")
     parser.add_argument("--serve", action="store_true", help="Run local Studio save server on 127.0.0.1 for live Save 9-Slice.")
+    parser.add_argument(
+        "--stop-stale-server",
+        action="store_true",
+        help="Stop an outdated Studio backend running for this workspace on --port.",
+    )
     parser.add_argument("--port", type=int, default=17890, help="Port for --serve (default: 17890).")
     parser.add_argument("--open", action="store_true", help="Open the Game UI Preview Hub in your default browser when --serve starts.")
     args = parser.parse_args()
@@ -2539,6 +2619,11 @@ def main() -> int:
         detected_root = detect_craftland_project_root(Path(args.input), explicit_root=explicit_proj_root)
     effective_root = explicit_proj_root or detected_root or Path.cwd().resolve()
     extra_input_paths = [Path(p) for p in (args.extra_input or [])]
+
+    if args.stop_stale_server:
+        stop_stale_studio_server(effective_root, port=args.port)
+        if not args.serve and not args.reslice and not args.set_slice9 and not args.sync_sources:
+            return 0
 
     if args.sync_sources:
         changed = resolve_real_source_paths(effective_root, out_dir)

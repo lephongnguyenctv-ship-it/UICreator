@@ -185,6 +185,227 @@ class WorkbenchStructureEditsTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def _start_mock_ping_server(
+        self,
+        ping_payload: dict[str, object],
+        support_shutdown: bool = True,
+    ) -> tuple[object, int, object]:
+        import http.server
+        import threading
+
+        class MockHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path.split("?", 1)[0] == "/api/ping":
+                    body = json.dumps(ping_payload).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length > 0:
+                    self.rfile.read(length)
+                req_path = self.path.split("?", 1)[0]
+                if support_shutdown and req_path == "/api/shutdown":
+                    body = json.dumps({"ok": True}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+                    return
+                body = json.dumps({"ok": False, "error": f"Unknown endpoint: {req_path}"}).encode("utf-8")
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        class _ReuseServer(http.server.ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        mock_srv = _ReuseServer(("127.0.0.1", 0), MockHandler)
+        mock_port = mock_srv.server_address[1]
+
+        def _serve_and_close() -> None:
+            try:
+                mock_srv.serve_forever()
+            finally:
+                mock_srv.server_close()
+
+        thread = threading.Thread(target=_serve_and_close, daemon=True)
+        thread.start()
+        return mock_srv, mock_port, thread
+
+    def test_studio_server_ping_exposes_endpoints_and_delete_ui_previews(self) -> None:
+        import threading
+        import urllib.request
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cat_dir = root / "previews" / "_catalog"
+            preview_dir = root / "previews" / "demo-hud"
+            cat_dir.mkdir(parents=True)
+            preview_dir.mkdir(parents=True)
+            (preview_dir / "index.html").write_text("<html><title>Demo HUD</title></html>", encoding="utf-8")
+
+            server, _ = ss.create_studio_server(root, cat_dir, port=0)
+            self.assertIsNotNone(server)
+            assert server is not None
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=2) as resp:
+                    ping = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(ping["ok"])
+                self.assertIsInstance(ping.get("codeHash"), str)
+                self.assertEqual(len(ping["codeHash"]), 16)
+                self.assertIn("/api/delete-ui-previews", ping.get("endpoints", []))
+
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/delete-ui-previews",
+                    data=json.dumps({"slugs": ["demo-hud"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=2) as resp:
+                    del_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(del_res["ok"])
+                self.assertEqual(del_res["deleted"], ["demo-hud"])
+                self.assertFalse(preview_dir.exists())
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_create_studio_server_replaces_stale_same_workspace_server(self) -> None:
+        import threading
+        import urllib.request
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cat_dir = root / "previews" / "_catalog"
+            preview_dir = root / "previews" / "stale-hud"
+            cat_dir.mkdir(parents=True)
+            preview_dir.mkdir(parents=True)
+            (preview_dir / "index.html").write_text("<html><title>Stale HUD</title></html>", encoding="utf-8")
+
+            stale_srv, stale_port, stale_thread = self._start_mock_ping_server(
+                {"ok": True, "root": root.resolve().as_posix(), "catalog": cat_dir.as_posix()},
+                support_shutdown=True,
+            )
+            new_srv = None
+            new_thread = None
+            try:
+                new_srv, hub_url = ss.create_studio_server(root, cat_dir, port=stale_port)
+                self.assertIsNotNone(new_srv)
+                assert new_srv is not None
+                self.assertEqual(new_srv.server_address[1], stale_port)
+                self.assertIn(f":{stale_port}/", hub_url)
+                stale_thread.join(timeout=2)
+
+                new_thread = threading.Thread(target=new_srv.serve_forever, daemon=True)
+                new_thread.start()
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{stale_port}/api/delete-ui-previews",
+                    data=json.dumps({"slugs": ["stale-hud"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=2) as resp:
+                    del_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(del_res["ok"])
+                self.assertEqual(del_res["deleted"], ["stale-hud"])
+            finally:
+                if new_srv is not None:
+                    if new_thread is not None:
+                        new_srv.shutdown()
+                    new_srv.server_close()
+                stale_srv.shutdown()
+                stale_srv.server_close()
+
+    def test_create_studio_server_falls_back_when_stale_server_lacks_shutdown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cat_dir = root / "previews" / "_catalog"
+            cat_dir.mkdir(parents=True)
+
+            stale_srv, stale_port, _ = self._start_mock_ping_server(
+                {"ok": True, "root": root.resolve().as_posix(), "catalog": cat_dir.as_posix()},
+                support_shutdown=False,
+            )
+            new_srv = None
+            try:
+                new_srv, hub_url = ss.create_studio_server(root, cat_dir, port=stale_port)
+                self.assertIsNotNone(new_srv)
+                assert new_srv is not None
+                self.assertNotEqual(new_srv.server_address[1], stale_port)
+                self.assertIn(f":{new_srv.server_address[1]}/", hub_url)
+            finally:
+                if new_srv is not None:
+                    new_srv.server_close()
+                stale_srv.shutdown()
+                stale_srv.server_close()
+
+    def test_stop_stale_studio_server_only_stops_outdated_same_workspace(self) -> None:
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            other_root = Path(tmp) / "other"
+            cat_dir = root / "previews" / "_catalog"
+            cat_dir.mkdir(parents=True)
+            other_root.mkdir(parents=True)
+
+            # 1. Stale server for same workspace -> stopped
+            stale_srv, stale_port, stale_thread = self._start_mock_ping_server(
+                {"ok": True, "root": root.resolve().as_posix()},
+                support_shutdown=True,
+            )
+            try:
+                self.assertEqual(ss.stop_stale_studio_server(root, port=stale_port), "stopped")
+                stale_thread.join(timeout=2)
+                self.assertIsNone(ss._probe_studio_server(stale_port, timeout=0.3))
+            finally:
+                stale_srv.shutdown()
+                stale_srv.server_close()
+
+            # 2. Current server for same workspace -> left running
+            cur_srv, _ = ss.create_studio_server(root, cat_dir, port=0)
+            self.assertIsNotNone(cur_srv)
+            assert cur_srv is not None
+            cur_port = cur_srv.server_address[1]
+            t = threading.Thread(target=cur_srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                self.assertEqual(ss.stop_stale_studio_server(root, port=cur_port), "current")
+                self.assertIsNotNone(ss._probe_studio_server(cur_port, timeout=0.3))
+            finally:
+                cur_srv.shutdown()
+                cur_srv.server_close()
+
+            # 3. Stale server for a different workspace -> left running
+            other_srv, other_port, _ = self._start_mock_ping_server(
+                {"ok": True, "root": other_root.resolve().as_posix()},
+                support_shutdown=True,
+            )
+            try:
+                self.assertEqual(ss.stop_stale_studio_server(root, port=other_port), "other_workspace")
+                self.assertIsNotNone(ss._probe_studio_server(other_port, timeout=0.3))
+            finally:
+                other_srv.shutdown()
+                other_srv.server_close()
+
     def test_build_gallery_detect_craftland_root_and_scaffold_escape(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             plain_root = Path(tmp) / "plain"

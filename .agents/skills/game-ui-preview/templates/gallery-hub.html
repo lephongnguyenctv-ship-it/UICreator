@@ -1049,6 +1049,8 @@
         catalogCategory: 'all',
         spriteSearch: '',
         serverOnline: false,
+        serverEndpoints: null,
+        serverOutdated: false,
         importSource: 'local',
         importItems: [],
         importItemsBySource: { local: [], mcp: [] },
@@ -1108,8 +1110,19 @@
         try {
           const pingRes = await fetch('/api/ping', { cache: 'no-store' });
           if (pingRes.ok) {
+            const pingData = await pingRes.json().catch(() => ({}));
             const port = window.location.port || '17890';
-            setServerStatus(true, `Backend Connected :${port}`);
+            state.serverEndpoints = Array.isArray(pingData.endpoints) ? pingData.endpoints : null;
+            state.serverOutdated = !(
+              Array.isArray(state.serverEndpoints) &&
+              state.serverEndpoints.includes('/api/delete-ui-previews')
+            );
+            setServerStatus(
+              true,
+              state.serverOutdated
+                ? `Backend Connected :${port} (Outdated — restart launch_ui_hub.bat)`
+                : `Backend Connected :${port}`
+            );
             if (refreshBtn) refreshBtn.style.display = 'inline-flex';
             const prevRes = await fetch('/api/previews', { cache: 'no-store' });
             if (prevRes.ok) {
@@ -1791,7 +1804,14 @@
         }
         const offlineBanner = document.getElementById('hub-delete-offline-banner');
         if (offlineBanner) offlineBanner.style.display = state.serverOnline ? 'none' : 'block';
-        setDeleteStatus('');
+        if (state.serverOnline && state.serverOutdated) {
+          setDeleteStatus(
+            'Your running Studio backend is outdated and does not support deleting previews yet. Close the old Studio backend terminal window and re-run launch_ui_hub.bat, then refresh this page.',
+            'error'
+          );
+        } else {
+          setDeleteStatus('');
+        }
         renderDeleteList();
         modal.classList.add('is-open');
       }
@@ -1830,7 +1850,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ slugs }),
           });
-          const data = await resp.json();
+          const data = await resp.json().catch(() => ({}));
           state.deleteConfirmPending = false;
 
           if (data && Array.isArray(data.previews)) {
@@ -1843,7 +1863,15 @@
           const errs = Array.isArray(data.errors) ? data.errors : [];
           deleted.forEach(s => state.deleteSelected.delete(s));
 
-          if (!data.ok) {
+          if (
+            resp.status === 404 ||
+            (data && typeof data.error === 'string' && data.error.includes('Unknown endpoint'))
+          ) {
+            setDeleteStatus(
+              'Your running Studio backend is outdated (missing /api/delete-ui-previews). Close the old Studio backend terminal window and re-run launch_ui_hub.bat, then refresh this page.',
+              'error'
+            );
+          } else if (!data.ok) {
             setDeleteStatus(data.error || 'Failed to delete selected UI previews.', 'error');
           } else if (errs.length) {
             setDeleteStatus(
