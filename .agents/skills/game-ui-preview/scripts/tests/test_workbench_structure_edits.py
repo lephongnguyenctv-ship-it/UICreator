@@ -1824,6 +1824,179 @@ console.log(JSON.stringify({ errors, res }));
             ]
             self.assertEqual(fallback_warn_selectors, ["HitAreaBtn"])
 
+    def test_fill_type_change_preserves_absolute_position_playwright(self) -> None:
+        pw_cjs_path = str(_REPO_ROOT / "node_modules" / "playwright")
+        if not Path(pw_cjs_path).exists():
+            self.skipTest("playwright node_modules not installed")
+
+        templates_dir = _SCRIPTS_DIR.parent / "templates"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slug_dir = root / "previews" / "filltype-pos-demo"
+            slug_dir.mkdir(parents=True)
+            shutil.copy2(templates_dir / "pixel-ui-kit.css", slug_dir / "pixel-ui-kit.css")
+            shutil.copy2(templates_dir / "pixel-ui-kit.js", slug_dir / "pixel-ui-kit.js")
+
+            (slug_dir / "ui-edits.js").write_text(
+                'window.PIXELUI_EDITS = window.PIXELUI_EDITS || {};\nwindow.PIXELUI_EDITS["filltype-pos-demo"] = {};\n',
+                encoding="utf-8",
+            )
+            page_path = slug_dir / "index.html"
+            page_path.write_text(
+                """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="./pixel-ui-kit.css">
+  <style>
+    #game-canvas { position: relative; width: 1280px; height: 720px; }
+    .root-view { position: absolute; left: 0; top: 0; width: 1280px; height: 720px; }
+    .dialog-panel { position: absolute; left: 120px; top: 80px; width: 640px; height: 280px; }
+    .join-btn { position: absolute; right: 16px; bottom: 14px; width: 234px; height: 70px; }
+    .static-badge { display: inline-block; width: 80px; height: 30px; }
+  </style>
+</head>
+<body data-default-mode="edit" data-ui-profile="craftland" data-default-res="1280x720">
+  <header class="workbench-bar">
+    <div class="workbench-controls">
+      <button class="wb-btn is-active" data-wb-mode="edit">Edit UI</button>
+    </div>
+  </header>
+  <main class="workbench-stage">
+    <div id="game-canvas" style="position:relative;width:1280px;height:720px;">
+      <div class="root-view px-hud-layer px-cl-root is-active" data-ui-view="main" data-craftland-type="UIEmptyEntity" data-craftland-name="MainView">
+        <div id="dialog-panel" class="px-9slice px-9slice--hd dialog-panel" data-slice-id="panel_bg" data-craftland-name="DialogPanel">
+          <div id="static-badge" class="px-9slice px-9slice--hd static-badge" data-slice-id="panel_bg" data-craftland-name="StaticBadge">BADGE</div>
+          <button type="button" id="join-btn" class="px-btn px-9slice px-9slice--hd join-btn" data-slice-id="btn_bg" data-slice-9="12,12,12,12" data-anchor-min="1,0" data-anchor-max="1,0" data-pivot="0.5,0.5" data-craftland-name="JoinBtn">JOIN</button>
+        </div>
+      </div>
+    </div>
+  </main>
+  <script src="./ui-edits.js"></script>
+  <script src="./pixel-ui-kit.js"></script>
+</body>
+</html>
+""",
+                encoding="utf-8",
+            )
+
+            runner = root / "run_filltype_pos.mjs"
+            runner_src = r"""
+import fs from 'fs';
+import path from 'path';
+import { createRequire } from 'module';
+import { pathToFileURL } from 'url';
+const require = createRequire(import.meta.url);
+const { chromium } = require(__PW_PATH__);
+
+function resolveExe() {
+  const localAppData = process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || '', 'AppData', 'Local');
+  const pwRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(localAppData, 'ms-playwright');
+  if (fs.existsSync(pwRoot)) {
+    for (const d of fs.readdirSync(pwRoot).filter(x => x.startsWith('chromium-') || x.startsWith('chromium_headless_shell-')).sort().reverse()) {
+      for (const rel of [path.join('chrome-win64', 'chrome.exe'), path.join('chrome-win', 'chrome.exe'), path.join('chrome-headless-shell-win64', 'chrome-headless-shell.exe'), path.join('chrome-linux', 'chrome')]) {
+        const full = path.join(pwRoot, d, rel);
+        if (fs.existsSync(full)) return full;
+      }
+    }
+  }
+  for (const sys of ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe']) {
+    if (fs.existsSync(sys)) return sys;
+  }
+  return undefined;
+}
+
+const pagePath = process.argv[2];
+const exePath = resolveExe();
+const browser = await chromium.launch({ headless: true, ...(exePath ? { executablePath: exePath } : {}) });
+const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+const errors = [];
+page.on('pageerror', err => errors.push(String(err)));
+await page.goto(pathToFileURL(pagePath).href, { waitUntil: 'load' });
+await page.waitForTimeout(150);
+
+await page.locator('#join-btn').click();
+await page.waitForTimeout(100);
+
+const res = await page.evaluate(() => {
+  const dialog = document.getElementById('dialog-panel');
+  const joinBtn = document.getElementById('join-btn');
+  const staticBadge = document.getElementById('static-badge');
+  const snap = (el) => {
+    const r = el.getBoundingClientRect();
+    return {
+      position: getComputedStyle(el).position,
+      left: r.left,
+      top: r.top,
+      width: r.width,
+      height: r.height,
+    };
+  };
+
+  const initial = snap(joinBtn);
+  const select = document.querySelector('[data-img-field="fillType"]');
+  if (!select) throw new Error('Missing [data-img-field="fillType"] control');
+
+  const fillTypeSnapshots = {};
+  for (const val of ['0', '2', '3', '5', '1']) {
+    select.value = val;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    fillTypeSnapshots[val] = snap(joinBtn);
+  }
+
+  dialog.classList.add('px-has-grad', 'px-tint-multiply');
+  const withParentEffects = snap(joinBtn);
+
+  const staticBadge9Grid = getComputedStyle(staticBadge).position;
+  staticBadge.classList.add('px-img-simple');
+  const staticBadgeSimple = getComputedStyle(staticBadge).position;
+
+  return {
+    initial,
+    fillTypeSnapshots,
+    withParentEffects,
+    staticBadge9Grid,
+    staticBadgeSimple,
+  };
+});
+
+await browser.close();
+console.log(JSON.stringify({ errors, res }));
+""".replace("__PW_PATH__", json.dumps(pw_cjs_path))
+            runner.write_text(runner_src, encoding="utf-8")
+
+            env = dict(os.environ)
+            env["NODE_PATH"] = str(_REPO_ROOT / "node_modules")
+            proc = subprocess.run(
+                ["node", str(runner), str(page_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f"Playwright runner failed:\nSTDOUT:{proc.stdout}\nSTDERR:{proc.stderr}")
+            data = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(data["errors"], [], msg=f"Page errors: {data['errors']}")
+
+            r = data["res"]
+            initial = r["initial"]
+            self.assertEqual(initial["position"], "absolute")
+
+            for ft, snap in r["fillTypeSnapshots"].items():
+                self.assertEqual(snap["position"], "absolute", msg=f"fillType={ft} changed position")
+                for key in ("left", "top", "width", "height"):
+                    self.assertAlmostEqual(snap[key], initial[key], delta=0.5, msg=f"fillType={ft} shifted {key}")
+
+            with_effects = r["withParentEffects"]
+            self.assertEqual(with_effects["position"], "absolute")
+            for key in ("left", "top", "width", "height"):
+                self.assertAlmostEqual(with_effects[key], initial[key], delta=0.5, msg=f"parent grad/tint shifted {key}")
+
+            self.assertEqual(r["staticBadge9Grid"], "relative")
+            self.assertEqual(r["staticBadgeSimple"], "relative")
+
 
 if __name__ == "__main__":
     unittest.main()

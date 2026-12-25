@@ -2295,8 +2295,11 @@ body.clean-mode #game-canvas {
    Core Pixel-Art Primitives
    ========================================================================== */
 
-.px-9slice {
+:where(.px-9slice) {
   position: relative;
+}
+
+.px-9slice {
   background-color: transparent;
   border-style: solid;
   border-width:
@@ -2602,8 +2605,11 @@ img.px-tint-svg {
   border-radius: calc(var(--pixel-scale, 3) * 2px);
 }
 
-.px-tint-multiply > :not(.px-tint-overlay) {
+:where(.px-tint-multiply > :not(.px-tint-overlay)) {
   position: relative;
+}
+
+.px-tint-multiply > :not(.px-tint-overlay) {
   z-index: 1;
 }
 
@@ -3544,6 +3550,10 @@ body:not(.mode-wireframe) .px-9slice.px-9slice--hd.px-9slice-no-center::before {
 }
 
 /* Image Fill Types: Simple / Tiled / Fit / Filled (rendered on ::before so SVG tint & flip never affect child text) */
+:where(.px-img-simple:not(img), .px-img-tiled:not(img), .px-img-fit:not(img), .px-img-filled:not(img)) {
+  position: relative;
+}
+
 .px-img-simple:not(img),
 .px-img-tiled:not(img),
 .px-img-fit:not(img),
@@ -3552,7 +3562,6 @@ body:not(.mode-wireframe) .px-9slice.px-9slice--hd.px-9slice-no-center::before {
 .px-9slice.px-9slice--hd.px-img-tiled:not(img),
 .px-9slice.px-9slice--hd.px-img-fit:not(img),
 .px-9slice.px-9slice--hd.px-img-filled:not(img) {
-  position: relative;
   isolation: isolate;
   border-width: 0 !important;
   border-image-source: none !important;
@@ -3691,8 +3700,11 @@ body:not(.mode-wireframe) img.px-flip-active {
   mask-size: contain;
 }
 
-.px-has-grad > :not(.px-tint-overlay):not(.px-grad-overlay) {
+:where(.px-has-grad > :not(.px-tint-overlay):not(.px-grad-overlay)) {
   position: relative;
+}
+
+.px-has-grad > :not(.px-tint-overlay):not(.px-grad-overlay) {
   z-index: 1;
 }
 
