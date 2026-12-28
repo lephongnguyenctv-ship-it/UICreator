@@ -1997,6 +1997,85 @@ console.log(JSON.stringify({ errors, res }));
             self.assertEqual(r["staticBadge9Grid"], "relative")
             self.assertEqual(r["staticBadgeSimple"], "relative")
 
+    def test_hierarchy_tree_lists_every_canvas_widget_and_follows_dom(self) -> None:
+        pw_cjs_path = str(_REPO_ROOT / "node_modules" / "playwright")
+        if not Path(pw_cjs_path).exists():
+            self.skipTest("playwright node_modules not installed")
+
+        templates_dir = _SCRIPTS_DIR.parent / "templates"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("pixel-ui-kit.css", "pixel-ui-kit.js"):
+                shutil.copy2(templates_dir / name, root / name)
+            page_path = root / "index.html"
+            page_path.write_text(
+                """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="./pixel-ui-kit.css">
+  <style>.namebar { background: rgba(5, 11, 20, 0.88); } .dot { display: inline-block; width: 8px; height: 8px; background: red; }</style>
+</head>
+<body data-default-mode="edit" data-ui-profile="craftland">
+  <header class="workbench-bar"><div class="workbench-controls"></div></header>
+  <main class="workbench-stage">
+    <div id="game-canvas">
+      <div class="is-active" data-ui-view="main">
+        <div class="namebar"><span>Title</span></div>
+        <i class="dot"></i>
+        <div class="layout-only"><span>Layout child</span></div>
+      </div>
+    </div>
+  </main>
+  <script src="./pixel-ui-kit.js"></script>
+</body>
+</html>
+""",
+                encoding="utf-8",
+            )
+            runner = root / "run_tree.cjs"
+            runner.write_text(
+                r"""
+const fs = require('fs');
+const { pathToFileURL } = require('url');
+const { chromium } = require(process.argv[2]);
+(async () => {
+  const sys = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  ].find(p => fs.existsSync(p));
+  const browser = await chromium.launch({ headless: true, ...(sys ? { executablePath: sys } : {}) });
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
+  await page.goto(pathToFileURL(process.argv[3]).href, { waitUntil: 'load' });
+  await page.waitForSelector('#wb-hierarchy-tree .wb-tree-node', { state: 'attached' });
+  const readRows = () => page.$$eval('#wb-hierarchy-tree .wb-tree-node', els =>
+    els.map(e => [e.querySelector('.wb-tree-label').textContent, parseInt(e.style.paddingLeft, 10)])
+  );
+  const initial = await readRows();
+  await page.evaluate(() => {
+    document.querySelector('.layout-only').innerHTML = '<span>Swapped A</span><span>Swapped B</span>';
+  });
+  await page.waitForTimeout(300);
+  const swapped = await readRows();
+  await browser.close();
+  console.log(JSON.stringify({ initial, swapped }));
+})().catch(err => { console.error(err); process.exit(1); });
+""",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                ["node", str(runner), pw_cjs_path, str(page_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            res = json.loads(proc.stdout)
+            head = [["View: main", 6], [".namebar", 18], ["Title", 30], [".dot", 18], [".layout-only", 18]]
+            self.assertEqual(res["initial"], head + [["Layout child", 30]])
+            self.assertEqual(res["swapped"], head + [["Swapped A", 30], ["Swapped B", 30]])
+
 
 if __name__ == "__main__":
     unittest.main()

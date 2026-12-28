@@ -779,6 +779,32 @@ async function auditCurrentState(page, stateName, auditOpts = {}) {
       }
     }
 
+    // Everything that visibly paints must be a Studio widget, or it has no Edit UI hierarchy row.
+    // Deliberately uses its own paint rules instead of the kit's, so drift between the two is caught.
+    if (window.PixelUI && typeof window.PixelUI.isStudioWidget === 'function') {
+      for (const el of allElements) {
+        if (el === canvas || !isVisible(el) || el.closest('.px-cl-text-inner') || el.ownerSVGElement) continue;
+        let cur = el;
+        while (cur && cur !== canvas && !isInternalOverlay(cur)) cur = cur.parentElement;
+        if (cur !== canvas) continue;
+        const st = getComputedStyle(el);
+        const bg = parseCssColor(st.backgroundColor);
+        const paints =
+          el.matches('img, svg, canvas, video, input, select, textarea') ||
+          Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent.trim()) ||
+          st.backgroundImage !== 'none' ||
+          st.borderImageSource !== 'none' ||
+          Boolean(bg && bg.a > 0.02);
+        if (paints && !window.PixelUI.isStudioWidget(el)) {
+          warnings.push({
+            type: 'hierarchy-missing',
+            selector: describeEl(el),
+            message: 'Visible element has no row in the Edit UI hierarchy tree.',
+          });
+        }
+      }
+    }
+
     // Verify all CSS URLs asynchronously
     for (const [url, sel] of cssUrlsToVerify.entries()) {
       assetsChecked++;

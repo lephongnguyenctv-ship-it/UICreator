@@ -8082,17 +8082,35 @@
     updateCanvasFitZoom();
   }
 
-  function isTreeElement(el) {
-    if (!el || el.nodeType !== 1) return false;
-    if (isInternalOverlayElement(el)) return false;
-    if (
-      el.matches(
-        '[data-ui-view], [data-craftland-name], [cname], .hud-base-layer, [data-slice-id], [data-ui-role], button, .px-9slice, .px-sprite-box, .px-icon, .px-wire-box, .px-row, .px-stack, .px-grid, h1, h2, h3, h4, p'
-      )
-    ) {
-      return true;
+  const INTERNAL_OVERLAY_ROOTS =
+    '#__verify_annotations__, #__px_transform_gizmo__, #__px_hover_highlight__, #__px_focus_zone__, #__px_safe_zones__, #__px_drop_target__';
+  const STUDIO_WIDGET_SELECTOR =
+    '[data-ui-view], .hud-base-layer, [data-craftland-name], [cname], .px-cl-node, .px-cl-empty, .px-cl-unsupported, .px-cl-text, [data-slice-id], [data-ui-role], button, a, img, svg, canvas, video, input, select, textarea, .px-9slice, .px-sprite-box, .px-icon, .px-wire-box, .px-row, .px-stack, .px-grid, h1, h2, h3, h4, p';
+  const STUDIO_CONTAINER_SELECTOR = 'div, section, header, footer, nav, main, aside, article, ul, ol, li, form, label';
+
+  // Single source of truth for "is this element a widget?". The hierarchy tree and canvas picking
+  // must both use it, so anything selectable on the canvas always has a tree row.
+  function isStudioWidget(el) {
+    if (!el || el.nodeType !== 1 || isInternalOverlayElement(el)) return false;
+    if (el.matches('script, style, template, br, .px-cl-text-inner') || (el.ownerSVGElement && el.tagName !== 'svg')) {
+      return false;
     }
-    return el.matches('span, strong, em, label, div') && getDirectText(el).length > 0;
+    return (
+      el.matches(STUDIO_WIDGET_SELECTOR) ||
+      el.matches(STUDIO_CONTAINER_SELECTOR) ||
+      getDirectText(el).length > 0 ||
+      hasOwnBackgroundPaint(el)
+    );
+  }
+
+  function hasOwnBackgroundPaint(el) {
+    const cs = getComputedStyle(el);
+    if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
+    if (cs.borderImageSource && cs.borderImageSource !== 'none') return true;
+    const parts = (cs.backgroundColor || '').match(/[\d.]+/g);
+    if (!parts || parts.length < 3) return false;
+    // Same visibility threshold as extract_craftland_plan.mjs
+    return parts.length < 4 || parseFloat(parts[3]) > 0.02;
   }
 
   function getDirectText(el) {
@@ -8148,10 +8166,10 @@
       const children = Array.from(node.children);
       let siblingIdx = 0;
       for (const child of children) {
-        if (child.getAttribute && child.getAttribute('data-ui-deleted') === '1') {
+        if ((child.getAttribute && child.getAttribute('data-ui-deleted') === '1') || isInternalOverlayElement(child)) {
           continue;
         }
-        if (!isTreeElement(child)) {
+        if (!isStudioWidget(child)) {
           collect(child, depth, insideCollapsed);
           continue;
         }
@@ -8165,10 +8183,10 @@
         let hasInspectedKids = false;
         (function probe(n) {
           for (const c of Array.from(n.children)) {
-            if (c.getAttribute && c.getAttribute('data-ui-deleted') === '1') {
+            if ((c.getAttribute && c.getAttribute('data-ui-deleted') === '1') || isInternalOverlayElement(c)) {
               continue;
             }
-            if (isTreeElement(c)) {
+            if (isStudioWidget(c)) {
               hasInspectedKids = true;
               return;
             }
@@ -8261,6 +8279,35 @@
       .join('');
 
     container.innerHTML = html;
+  }
+
+  // Page scripts may replace widgets at any time (innerHTML re-renders); keep the tree in step with the DOM.
+  function watchCanvasForTreeRefresh() {
+    const canvas = document.getElementById('game-canvas');
+    if (!canvas || typeof MutationObserver !== 'function') return;
+    let timer = null;
+    const refresh = () => {
+      timer = null;
+      if (!isEditMode() || isCleanMode()) return;
+      if (state.renamingEl || state.dragTreeIdx !== null) {
+        timer = setTimeout(refresh, 200);
+        return;
+      }
+      if (state.selectedEl && !canvas.contains(state.selectedEl)) {
+        selectElement(null);
+      } else {
+        renderHierarchyTree();
+      }
+    };
+    new MutationObserver(records => {
+      if (timer !== null) return;
+      const changed = records.some(
+        r =>
+          !(r.target.closest && r.target.closest(INTERNAL_OVERLAY_ROOTS)) &&
+          [...r.addedNodes, ...r.removedNodes].some(n => n.nodeType === 1 && !isInternalOverlayElement(n))
+      );
+      if (changed) timer = setTimeout(refresh, 50);
+    }).observe(canvas, { childList: true, subtree: true });
   }
 
   function getEffective9SliceBorders(el) {
@@ -9012,31 +9059,19 @@
       if (!el || el.nodeType !== 1 || !canvas || !canvas.contains(el) || isCanvasViewRoot(el) || isInternalOverlayElement(el)) {
         return false;
       }
-      if (el.closest('#__verify_annotations__, #__px_transform_gizmo__, #__px_hover_highlight__, #__px_focus_zone__, #__px_safe_zones__, #__px_drop_target__')) {
+      if (el.closest(INTERNAL_OVERLAY_ROOTS)) {
         return false;
       }
-      if (el.classList.contains('px-cl-text-inner')) {
-        return false;
-      }
+      if (!isStudioWidget(el)) return false;
       const cs = getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden') {
         return false;
       }
-      if (
-        el.matches(
-          '[data-craftland-name], [cname], .px-cl-node, .px-cl-empty, .px-cl-unsupported, .px-cl-text, [data-slice-id], [data-ui-role], button, a, img, .px-9slice, .px-sprite-box, .px-icon, .px-wire-box, .px-row, .px-stack, .px-grid, h1, h2, h3, h4, p'
-        )
-      ) {
+      if (el.matches(STUDIO_WIDGET_SELECTOR) || getDirectText(el).length > 0) {
         return true;
       }
-      if (getDirectText(el).length > 0) {
-        return true;
-      }
-      if (el.matches('div, section, header, footer, nav, main, aside')) {
-        const rect = el.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-      }
-      return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
     }
 
     function getDirectWidgetBehind(topHit, clientX, clientY) {
@@ -9077,7 +9112,7 @@
         typeof target.closest !== 'function' ||
         !canvas ||
         !canvas.contains(target) ||
-        target.closest('#__verify_annotations__, #__px_transform_gizmo__, #__px_hover_highlight__, #__px_focus_zone__, #__px_safe_zones__, #__px_drop_target__')
+        target.closest(INTERNAL_OVERLAY_ROOTS)
       ) {
         return null;
       }
@@ -12742,6 +12777,7 @@
     loadSavedBackdrop();
     wireInteractions();
     wireStudioInteractions();
+    watchCanvasForTreeRefresh();
 
     // Re-apply saved edits after any same-tick DOMContentLoaded page scripts finish hydrating dynamic widgets
     setTimeout(() => {
@@ -12823,6 +12859,7 @@
     setScene,
     renderManifestTable,
     selectElement,
+    isStudioWidget,
     selectResourceSprite,
     setBottomDock,
     setStudioPanels,
