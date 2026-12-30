@@ -131,6 +131,13 @@
     return global.SPRITE_CATALOG || { slices: {} };
   }
 
+  function isCraftlandProfile() {
+    return (
+      (document.body && document.body.getAttribute('data-ui-profile') === 'craftland') ||
+      Boolean(getCatalog() && getCatalog().craftland_project)
+    );
+  }
+
   function getCatalogBase() {
     const bodyBase = document.body && document.body.getAttribute('data-catalog-base');
     return bodyBase || DEFAULT_CATALOG_BASE;
@@ -519,6 +526,7 @@
     attrs['--h'] = el.style.getPropertyValue('--h') || '';
     attrs._classes = {
       px9: el.classList.contains('px-9slice'),
+      px9hd: el.classList.contains('px-9slice--hd'),
       pxBtnSq: el.classList.contains('px-btn-square'),
     };
     attrs._tfStyles = {
@@ -783,6 +791,9 @@
         const resClassCheck = resolveSliceUrl(newSliceId);
         if (resClassCheck && resClassCheck.rec && Array.isArray(resClassCheck.rec.slice_9)) {
           el.classList.add('px-9slice');
+          if (isCraftlandProfile()) {
+            el.classList.add('px-9slice--hd');
+          }
         } else {
           el.classList.add('px-btn-square');
         }
@@ -900,8 +911,10 @@
     });
     if (origAttrs._classes) {
       node.classList.toggle('px-9slice', Boolean(origAttrs._classes.px9));
+      node.classList.toggle('px-9slice--hd', Boolean(origAttrs._classes.px9hd));
       node.classList.toggle('px-btn-square', Boolean(origAttrs._classes.pxBtnSq));
     }
+    node.classList.remove('px-9slice-zero');
     if (origAttrs['--w']) node.style.setProperty('--w', origAttrs['--w']);
     else node.style.removeProperty('--w');
     if (origAttrs['--h']) node.style.setProperty('--h', origAttrs['--h']);
@@ -3143,7 +3156,7 @@
     }
 
     // Fill Type: 0 Simple, 1 9-Grid Pattern, 2 Tiled, 3 Filled, 5 Fit
-    targetEl.classList.remove('px-img-simple', 'px-img-tiled', 'px-img-fit', 'px-img-filled', 'px-9slice-no-center');
+    targetEl.classList.remove('px-img-simple', 'px-img-tiled', 'px-img-fit', 'px-img-filled', 'px-9slice-no-center', 'px-9slice-zero');
     targetEl.style.removeProperty('--px-fill-clip');
     targetEl.style.removeProperty('--px-fill-mask');
 
@@ -3151,6 +3164,9 @@
     if (ft === 1) {
       if (targetEl.tagName !== 'IMG') {
         targetEl.classList.add('px-9slice');
+        if (isCraftlandProfile()) {
+          targetEl.classList.add('px-9slice--hd');
+        }
       }
       targetEl.classList.toggle('px-9slice-no-center', Boolean(img.centerInvisible));
       if (sliceId) applySliceToElement(targetEl, sliceId);
@@ -5995,6 +6011,17 @@
       el.style.setProperty('--slice-r', String(r));
       el.style.setProperty('--slice-b', String(b));
       el.style.setProperty('--slice-l', String(l));
+      const hasNonZero = sliceArr.some(v => Number(v) > 0);
+      el.classList.toggle('px-9slice-zero', !hasNonZero);
+      if (hasNonZero && el.classList.contains('px-9slice--hd') && el.getAttribute('data-fill-type') === '1') {
+        el.classList.remove('px-img-simple');
+      }
+    } else {
+      el.style.setProperty('--slice-t', '0');
+      el.style.setProperty('--slice-r', '0');
+      el.style.setProperty('--slice-b', '0');
+      el.style.setProperty('--slice-l', '0');
+      el.classList.add('px-9slice-zero');
     }
     applyTintToElement(el, sliceId);
   }
@@ -8318,7 +8345,8 @@
       el.classList.contains('px-img-simple') ||
       el.classList.contains('px-img-tiled') ||
       el.classList.contains('px-img-fit') ||
-      el.classList.contains('px-img-filled')
+      el.classList.contains('px-img-filled') ||
+      el.classList.contains('px-9slice-zero')
     ) {
       return { active: false, t: 0, r: 0, b: 0, l: 0 };
     }

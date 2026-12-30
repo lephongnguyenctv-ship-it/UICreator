@@ -2052,6 +2052,10 @@ body.hide-studio-panels .wb-bottom-dock {
   --pixel-scale: 2;
 }
 
+body[data-ui-profile="craftland"] .slice9-live-preview-box {
+  --pixel-scale: 1;
+}
+
 body.clean-mode .workbench-stage,
 body.clean-mode .workbench-workspace,
 body.clean-mode .workbench-canvas-slot {
@@ -3547,6 +3551,35 @@ body:not(.mode-wireframe) [data-render-mode="wireframe"] {
 
 body:not(.mode-wireframe) .px-9slice.px-9slice--hd.px-9slice-no-center::before {
   border-image-slice: var(--slice-t, 12) var(--slice-r, 12) var(--slice-b, 12) var(--slice-l, 12) !important;
+}
+
+/* 9-Grid Pattern with 0,0,0,0 (or unset) borders: render plain stretch matching Craftland Studio */
+body:not(.mode-wireframe) .px-9slice.px-9slice--hd.px-9slice-zero:not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled))::before {
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-image-source: none;
+  background-image: var(--skin-url);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+body:not(.mode-wireframe) .px-9slice.px-9slice--hd.px-9slice-zero.px-9slice-no-center:not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled))::before {
+  background-image: none;
+}
+
+body:not(.mode-wireframe) .px-9slice.px-9slice-zero:not(.px-9slice--hd):not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled)) {
+  border-width: 0;
+  border-image-source: none;
+  background-image: var(--skin-url);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+body:not(.mode-wireframe) .px-9slice.px-9slice-zero.px-9slice-no-center:not(.px-9slice--hd):not(:where(.px-img-simple, .px-img-tiled, .px-img-fit, .px-img-filled)) {
+  background-image: none;
 }
 
 /* Image Fill Types: Simple / Tiled / Fit / Filled (rendered on ::before so SVG tint & flip never affect child text) */
